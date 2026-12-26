@@ -1,8 +1,7 @@
 import { THEMES, THEME_ORDER } from '../config/themes.js';
-import { normalizeImageFile } from '../storage/PhotoStore.js';
-import { MAX_SHARE_PHOTOS, treeShareUrl } from '../storage/TreeShare.js';
-import { TreeShareDialog } from './TreeShareDialog.js';
+import { GIFT_CONFIG, daysTogetherCount } from '../config/gift.js';
 import { BlessingFinale } from './BlessingFinale.js';
+import { renderKeepsakePostcard, triggerPostcardDownload } from './PostcardSnapshot.js';
 import {
   getFullscreenElement,
   isFullscreenSupported,
@@ -10,77 +9,68 @@ import {
   exitFullscreen,
 } from './MobileLandscape.js';
 
-const GREETING_STORAGE_KEY = 'galaxy_tree_greeting';
-const BLESSING_STORAGE_KEY = 'galaxy_tree_blessing';
-const DEFAULT_GREETING = 'Merry Christmas';
-
-const DEFAULT_BLESSING = {
-  to: 'TO: 亲爱的你',
-  lines: [
-    '圣诞快乐！',
-    '但愿这个冬天，爱与好运同在，',
-    '在无法预料的未来里，',
-    '我们平安就好。',
-    '祝眉目舒展，顺问冬安。',
-  ],
-};
-
 export class Controls {
-  constructor({ experience, handController, photoStore, sharedTree, sound = null, onOpeningPlaybackChange }) {
+  constructor({ experience, gift = GIFT_CONFIG, sound = null, ensurePhotosLoaded = null, onOpeningPlaybackChange }) {
     this.experience = experience;
-    this.handController = handController;
-    this.photoStore = photoStore;
     this.sound = sound;
-    this.shared = Boolean(sharedTree);
+    this.ensurePhotosLoaded = ensurePhotosLoaded;
     this.openingPlaying = false;
     this.onOpeningPlaybackChange = onOpeningPlaybackChange;
 
     this.greetingEl = document.getElementById('greeting');
+    this.greetingWrap = document.getElementById('greeting-wrap') || this.greetingEl;
+    this.greetingSubEl = document.getElementById('greeting-sub');
     this.btnRotate = document.getElementById('btn-rotate');
     this.btnReplay = document.getElementById('btn-replay');
+    this.btnHeart = document.getElementById('btn-heart');
     this.btnMode = document.getElementById('btn-mode');
     this.btnPhotoFireworks = document.getElementById('btn-photo-fireworks');
     this.modeLabel = document.getElementById('mode-label');
     this.themeGroup = document.getElementById('theme-group');
     this.selectQuality = document.getElementById('select-quality');
-    this.btnCam = document.getElementById('btn-cam');
-    this.btnPhotos = document.getElementById('btn-photos');
-    this.photoBadge = document.getElementById('photo-badge');
-    this.btnBlessing = document.getElementById('btn-blessing');
+    this.btnSnapshot = document.getElementById('btn-snapshot');
     this.btnReset = document.getElementById('btn-reset');
     this.btnFull = document.getElementById('btn-full');
     this.btnToolbarHide = document.getElementById('btn-toolbar-hide');
     this.btnToolbarShow = document.getElementById('btn-toolbar-show');
     this.btnSound = document.getElementById('btn-sound');
     this.btnMusicNext = document.getElementById('btn-music-next');
+    this.quickDock = document.getElementById('quick-dock');
+    this.dockTree = document.getElementById('dock-tree');
+    this.dockHeart = document.getElementById('dock-heart');
+    this.dockScatter = document.getElementById('dock-scatter');
+    this.dockFireworks = document.getElementById('dock-fireworks');
+    this.photoLightbox = document.getElementById('photo-lightbox');
+    this.lightboxImg = document.getElementById('lightbox-img');
+    this.lightboxCounter = document.getElementById('lightbox-counter');
+    this.btnLightboxClose = document.getElementById('btn-lightbox-close');
+    this.btnLightboxPrev = document.getElementById('btn-lightbox-prev');
+    this.btnLightboxNext = document.getElementById('btn-lightbox-next');
+    this.btnLightboxPrevMobile = document.getElementById('btn-lightbox-prev-mobile');
+    this.btnLightboxNextMobile = document.getElementById('btn-lightbox-next-mobile');
+    this._lightboxPhotoId = null;
+    this._lightboxCloseTimer = 0;
+    this._lightboxSwitchTimer = 0;
+    this._lightboxTouchStart = null;
+    this._lightboxPreloaded = new Set();
+    if (this.photoLightbox && this.experience?.photoWall) {
+      this.experience.photoWall.lightboxMode = true;
+    }
+    this.postcardModal = document.getElementById('postcard-modal');
+    this.postcardImg = document.getElementById('postcard-img');
+    this.btnPostcardDownload = document.getElementById('btn-postcard-download');
+    this.btnPostcardClose = document.getElementById('btn-postcard-close');
+    this._postcardDataUrl = '';
     this.toolbarHidden = false;
-
-    this.photoInput = document.getElementById('photo-input');
-    this.photoModal = document.getElementById('photo-modal');
-    this.photoModalTitle = document.getElementById('photo-modal-title');
-    this.photoModalStatus = document.getElementById('photo-modal-status');
-    this.btnPhotoClose = document.getElementById('btn-photo-close');
-    this.btnPhotoUpload = document.getElementById('btn-photo-upload');
-    this.btnPhotoClear = document.getElementById('btn-photo-clear');
-    this.photoGrid = document.getElementById('photo-grid');
-
-    this.camHud = document.getElementById('cam-hud');
-    this.handReticle = document.getElementById('hand-reticle');
-    this.btnCamCollapse = document.getElementById('btn-cam-collapse');
-    this.btnCamClose = document.getElementById('btn-cam-close');
-    this.camCollapsed = false;
-    this._lastReticle = { visible: false, px: -1, py: -1, locked: false, pinching: false };
-    this.gestureBadge = document.getElementById('gesture-badge');
-    this.camProgress = document.getElementById('cam-progress');
-    this.camProgressBar = document.getElementById('cam-progress-bar');
-    this.camError = document.getElementById('cam-error');
-    this.statusEl = document.getElementById('status');
     this.hintEl = document.getElementById('hint');
 
     this.introPoetry = document.getElementById('intro-poetry');
-    this.poetryLetter = document.getElementById('poetry-letter');
     this.poetryToEl = document.getElementById('poetry-to');
     this.poetryLinesEl = document.getElementById('poetry-lines');
+    this.openingPrelude = document.getElementById('opening-prelude');
+    this.preludeEyebrowEl = document.getElementById('prelude-eyebrow');
+    this.preludeLineEl = document.getElementById('prelude-line');
+    this._preludeTimer = 0;
     this.poetryTimers = [];
     this.poetryRunId = 0;
     this.finale = new BlessingFinale(
@@ -90,27 +80,37 @@ export class Controls {
     );
     this.plainFireworksActive = false;
     this._finaleFireworksActive = false;
+    this._awaitingChoreographyEpilogue = false;
+    this._inChoreographyEpilogue = false;
+    this._epilogueTimer = 0;
+    this._epilogueRunId = 0;
+    this._ambientEnabled = false;
+    this._ambientTimer = 0;
+    this._heartToastShown = false;
+    this._fireworkTapHintShown = false;
+    this._starEasterDiscovered = false;
+    this._starHintTimer = 0;
     this._fontPreloadKey = '';
     this._fontPreloadPromise = null;
 
-    this.blessingModal = document.getElementById('blessing-modal');
-    this.btnBlessingClose = document.getElementById('btn-blessing-close');
-    this.inputBlessingTo = document.getElementById('input-blessing-to');
-    this.inputBlessingBody = document.getElementById('input-blessing-body');
-    this.inputBlessingSender = document.getElementById('input-blessing-sender');
-    this.inputBlessingFirework = document.getElementById('input-blessing-firework');
-    this.btnBlessingSave = document.getElementById('btn-blessing-save');
-    this.btnBlessingReset = document.getElementById('btn-blessing-reset');
-    this.btnBlessingCancel = document.getElementById('btn-blessing-cancel');
-
-    this.blessing = sharedTree ? sharedTree.blessing : this._loadBlessing();
+    this.gift = gift;
+    this.blessing = gift.blessing || GIFT_CONFIG.blessing;
+    this.choreography = { ...GIFT_CONFIG.choreography, ...(gift.choreography || {}) };
+    this.autoPlayOpeningFinale = gift.autoPlayOpeningFinale ?? true;
+    this.hasBuiltinPhotos = Array.isArray(gift.photos) && gift.photos.length > 0;
+    this.greetingText = gift.greeting || GIFT_CONFIG.greeting;
+    this.greetingSubText = gift.greetingSub ?? GIFT_CONFIG.greetingSub ?? '';
     this._preloadBlessingFonts(this.blessing);
 
     this.themeButtons = new Map();
-    this.editingGreeting = false;
-    this.savedGreeting = (sharedTree ? sharedTree.greeting : localStorage.getItem(GREETING_STORAGE_KEY)) || DEFAULT_GREETING;
 
-    this._initGreeting();
+    if (this.greetingEl) {
+      this.greetingEl.textContent = this.greetingText;
+    }
+    if (this.greetingSubEl) {
+      this.greetingSubEl.textContent = this.greetingSubText;
+      this.greetingSubEl.hidden = !this.greetingSubText;
+    }
     this._initThemeDots();
     this._initHintText();
     this._bindEvents();
@@ -120,90 +120,12 @@ export class Controls {
     this.syncFullscreenUI();
     this.syncSoundUI();
     this.sound?.setOnChange?.(() => this.syncSoundUI());
-    if (sharedTree) {
-      document.body.classList.add('shared-mode');
-      this.experience.setTheme(sharedTree.themeId);
-      this.applyThemeUI(this.experience.themeId);
-      this.btnBlessing.classList.add('hidden');
-      this.greetingEl.removeAttribute('title');
-      this.greetingEl.removeAttribute('aria-label');
-      this.poetryLetter.removeAttribute('title');
-      document.getElementById('photo-edit-actions').classList.add('hidden');
-      const makeTree = document.getElementById('make-own-tree');
-      makeTree.href = treeShareUrl();
-      makeTree.classList.remove('hidden');
-      for (const photo of sharedTree.photos) {
-        this.experience.photoWall.addPhoto({ id: photo.id, dataUrl: photo.url });
-      }
-      this.refreshPhotoUI();
-    } else {
-      this.storedPhotosReady = this._loadStoredPhotos();
-      new TreeShareDialog(() => ({
-        greeting: this.savedGreeting,
-        blessing: this.blessing,
-        themeId: this.experience.themeId,
-        photos: this.experience.photoWall.items.map((photo) => photo.dataUrl),
-        captureTree: () => this.experience.captureTreePosterFrame(),
-      }));
-    }
-
     this.setToolbarHidden(true);
   }
 
-  _loadBlessing() {
-    try {
-      const raw = localStorage.getItem(BLESSING_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const to = typeof parsed?.to === 'string' ? parsed.to : DEFAULT_BLESSING.to;
-        const lines = Array.isArray(parsed?.lines)
-          ? parsed.lines.filter((s) => typeof s === 'string')
-          : DEFAULT_BLESSING.lines;
-        if (to || lines.length) {
-          return {
-            to,
-            lines,
-            sender: typeof parsed.sender === 'string' ? parsed.sender : '',
-            fireworkText: typeof parsed.fireworkText === 'string' ? parsed.fireworkText : '',
-          };
-        }
-      }
-    } catch {
-      // 忽略损坏的本地缓存
-    }
-    return { to: DEFAULT_BLESSING.to, lines: [...DEFAULT_BLESSING.lines] };
-  }
-
-  _hasCustomBlessing() {
-    const greeting = this.savedGreeting?.trim();
-    const { to, lines, sender, fireworkText } = this.blessing;
-    const recipient = to.trim();
-    const message = lines.map(line => line.trim()).filter(Boolean).join('\n');
-    return Boolean(
-      sender?.trim() || fireworkText?.trim() ||
-      (greeting && greeting !== DEFAULT_GREETING) ||
-      (recipient && recipient !== DEFAULT_BLESSING.to) ||
-      (message && message !== DEFAULT_BLESSING.lines.join('\n'))
-    );
-  }
-
-  openBlessingModal() {
-    if (this.shared) return;
-    this.cancelIntroPoetry();
-    this.inputBlessingTo.value = this.blessing.to;
-    this.inputBlessingBody.value = this.blessing.lines.join('\n');
-    this.inputBlessingSender.value = this.blessing.sender || '';
-    this.inputBlessingFirework.value = this.blessing.fireworkText || '';
-    this.blessingModal.classList.remove('hidden');
-    this.inputBlessingBody.focus();
-  }
-
-  closeBlessingModal() {
-    this.blessingModal.classList.add('hidden');
-  }
-
   _getBlessingChars(blessing = this.blessing) {
-    const text = [blessing?.to, ...(blessing?.lines || []), blessing?.sender, blessing?.fireworkText || '圣诞快乐']
+    const preludeLine = this.gift?.prelude?.line || GIFT_CONFIG.prelude?.line || '';
+    const text = [preludeLine, blessing?.to, ...(blessing?.lines || []), blessing?.sender, blessing?.fireworkText || '圣诞快乐']
       .join('').replace(/\s+/g, '');
     return Array.from(new Set(text));
   }
@@ -246,7 +168,7 @@ export class Controls {
     return promise;
   }
 
-  _waitForBlessingFonts(blessing, timeoutMs = 2200) {
+  _waitForBlessingFonts(blessing, timeoutMs = 500) {
     const preload = this._preloadBlessingFonts(blessing);
     return new Promise((resolve) => {
       let settled = false;
@@ -273,15 +195,167 @@ export class Controls {
     );
   }
 
+  _getChoreography() {
+    const c = this.choreography || this.gift?.choreography || GIFT_CONFIG.choreography || {};
+    return {
+      treeBreathMs: c.treeBreathMs ?? 1800,
+      letterCharMs: c.letterCharMs ?? 52,
+      letterLinePauseMs: c.letterLinePauseMs ?? 220,
+      letterHoldMs: c.letterHoldMs ?? 2600,
+      letterFadeMs: c.letterFadeMs ?? 2000,
+      heartShowcaseMs: c.heartShowcaseMs ?? 6000,
+      ambientMinMs: c.ambientMinMs ?? 18000,
+      ambientMaxMs: c.ambientMaxMs ?? 25000,
+    };
+  }
+
+  showOpeningPrelude() {
+    if (!this.openingPrelude) return;
+    clearTimeout(this._preludeTimer);
+    this._preludeTimer = 0;
+    const prelude = this.gift?.prelude || GIFT_CONFIG.prelude || {};
+    const days = daysTogetherCount(this.gift?.sinceDate || GIFT_CONFIG.sinceDate);
+    const eyebrowBase = prelude.eyebrow || `SINCE ${this.gift?.sinceDate || GIFT_CONFIG.sinceDate || '2024.12.25'}`;
+    if (this.preludeEyebrowEl) {
+      this.preludeEyebrowEl.textContent = days ? `${eyebrowBase} · 第 ${days} 天` : eyebrowBase;
+    }
+    if (this.preludeLineEl && prelude.line) {
+      this.preludeLineEl.textContent = prelude.line;
+    }
+    this.openingPrelude.classList.remove('hidden', 'is-dissolving', 'is-visible');
+    this._preludeTimer = setTimeout(() => {
+      this._preludeTimer = 0;
+      this.openingPrelude?.classList?.add('is-visible');
+    }, 120);
+  }
+
+  dissolveOpeningPrelude() {
+    if (!this.openingPrelude) return;
+    clearTimeout(this._preludeTimer);
+    this._preludeTimer = 0;
+    this.openingPrelude.classList.remove('is-visible');
+    this.openingPrelude.classList.add('is-dissolving');
+    this._preludeTimer = setTimeout(() => {
+      this._preludeTimer = 0;
+      this.openingPrelude?.classList?.add('hidden');
+      this.openingPrelude?.classList?.remove('is-dissolving');
+    }, 680);
+  }
+
+  hideOpeningPrelude() {
+    clearTimeout(this._preludeTimer);
+    this._preludeTimer = 0;
+    if (!this.openingPrelude) return;
+    this.openingPrelude.classList.add('hidden');
+    this.openingPrelude.classList.remove('is-visible', 'is-dissolving');
+  }
+
+  playWelcomeSalute() {
+    this.finale?.playWelcomeSalute?.();
+  }
+
   cancelIntroPoetry() {
+    clearTimeout(this._epilogueTimer);
+    this._epilogueTimer = 0;
+    this._awaitingChoreographyEpilogue = false;
+    this._inChoreographyEpilogue = false;
+    this.hideOpeningPrelude();
     if (!this.plainFireworksActive) {
-      this.finale.cancel();
+      this.finale?.cancel?.();
       this._finaleFireworksActive = false;
       this._syncFireworksAudioDuck();
     }
     if (!this.experience.fireworkCountdown) this.experience.cancelCountdown();
     this._clearIntroPoetry();
     this._setOpeningPlaying(false);
+  }
+
+  _interruptChoreography() {
+    if (this.openingPlaying || this._inChoreographyEpilogue || this._awaitingChoreographyEpilogue) {
+      this.cancelIntroPoetry();
+    }
+    this.startAmbientFireworks();
+    this.scheduleStarEasterHint?.();
+  }
+
+  startAmbientFireworks() {
+    this._ambientEnabled = true;
+    this._scheduleNextAmbient();
+  }
+
+  stopAmbientFireworks({ disable = false } = {}) {
+    clearTimeout(this._ambientTimer);
+    this._ambientTimer = 0;
+    if (disable) this._ambientEnabled = false;
+    if (this.finale?.isAmbient) this.finale.cancel();
+  }
+
+  _canPlayAmbientFirework() {
+    if (!this._ambientEnabled) return false;
+    if (globalThis.document?.hidden) return false;
+    if (globalThis.document?.body?.classList?.contains?.('curtain-open')) return false;
+    if (this.openingPlaying || this._inChoreographyEpilogue || this._awaitingChoreographyEpilogue) return false;
+    if (this.finale?.isPlaying || this.finale?.isAmbient) return false;
+    if (this.experience?.photoFireworks?.playing) return false;
+    if (this.experience?.mode === 'FOCUS') return false;
+    if (this._isLightboxOpen()) return false;
+    if (this.postcardModal && !this.postcardModal.classList.contains('hidden')) return false;
+    return true;
+  }
+
+  _scheduleNextAmbient(delayOverrideMs = null) {
+    clearTimeout(this._ambientTimer);
+    this._ambientTimer = 0;
+    if (!this._ambientEnabled) return;
+    const cfg = this._getChoreography();
+    const min = Math.max(4000, cfg.ambientMinMs);
+    const max = Math.max(min, cfg.ambientMaxMs);
+    const delay = delayOverrideMs ?? Math.round(min + Math.random() * (max - min));
+    this._ambientTimer = setTimeout(() => {
+      this._ambientTimer = 0;
+      if (!this._ambientEnabled) return;
+      if (!this._canPlayAmbientFirework()) {
+        this._scheduleNextAmbient(8000);
+        return;
+      }
+      const started = this.finale?.playAmbientBurst?.(() => {
+        if (this._ambientEnabled) this._scheduleNextAmbient();
+      });
+      if (!started) {
+        this._ambientEnabled = false;
+      }
+    }, delay);
+  }
+
+  _startChoreographyEpilogue(runId) {
+    if (runId !== this.poetryRunId) return;
+    this._inChoreographyEpilogue = true;
+    this._setOpeningPlaying(true);
+    if (typeof this.experience.morphFromScatterToHeart === 'function') {
+      this.experience.morphFromScatterToHeart();
+    } else {
+      this.experience.setMode('HEART');
+    }
+    this.experience.triggerGentleMeteors?.(4);
+    this.sound?.playSfx?.('theme');
+    this.syncModeUI?.();
+    this._maybeShowHeartToast?.(4800, { force: true });
+
+    const cfg = this._getChoreography();
+    clearTimeout(this._epilogueTimer);
+    this._epilogueTimer = setTimeout(() => {
+      this._epilogueTimer = 0;
+      if (runId !== this.poetryRunId || !this._inChoreographyEpilogue) return;
+      this._inChoreographyEpilogue = false;
+      this.experience.setMode('SCATTER');
+      this.sound?.playSfx?.('explode');
+      this._setOpeningPlaying(false);
+      this.syncModeUI?.();
+      const handoff = this.gift?.scatterHandoffToast || GIFT_CONFIG.scatterHandoffToast;
+      if (handoff) this._showToast?.(handoff, 5200);
+      this.startAmbientFireworks();
+      this.scheduleStarEasterHint?.();
+    }, cfg.heartShowcaseMs);
   }
 
   _clearIntroPoetry() {
@@ -303,17 +377,18 @@ export class Controls {
     this.onOpeningPlaybackChange?.();
   }
 
-  async playIntroPoetry() {
-    if (
-      !this.introPoetry || this.experience.mode !== 'TREE' || this.experience.photoFireworks.playing ||
-      !this.blessingModal.classList.contains('hidden')
-    ) return;
+  async playIntroPoetry({ leadInMs = 0 } = {}) {
+    if (!this.introPoetry || this.experience.mode !== 'TREE' || this.experience.photoFireworks.playing) {
+      return;
+    }
+    this.stopAmbientFireworks({ disable: true });
     this.cancelIntroPoetry();
     this._setOpeningPlaying(true);
     const runId = this.poetryRunId;
+    const cfg = this._getChoreography();
 
     const preloadPromise = this._preloadBlessingFonts(this.blessing);
-    const fontReady = await this._waitForBlessingFonts(this.blessing, 2200);
+    const fontReady = await this._waitForBlessingFonts(this.blessing, 500);
     if (runId !== this.poetryRunId || !this.introPoetry) return;
 
     this.introPoetry.classList.toggle('poetry-font-ready', fontReady);
@@ -337,16 +412,29 @@ export class Controls {
       return id;
     };
 
-    this.introPoetry.classList.remove('hidden', 'is-fading');
-    requestAnimationFrame(() => {
-      if (runId === this.poetryRunId) this.introPoetry.classList.add('is-visible');
-    });
+    const revealPoetry = () => {
+      if (runId !== this.poetryRunId || !this.introPoetry) return;
+      this.introPoetry.classList.remove('hidden', 'is-fading');
+      requestAnimationFrame(() => {
+        if (runId === this.poetryRunId) this.introPoetry.classList.add('is-visible');
+      });
+    };
 
-    // 右侧祝福语逐字打印
+    const baseLead = Math.max(0, Number(leadInMs) || 0);
+    if (baseLead > 0) {
+      schedule(revealPoetry, baseLead);
+    } else {
+      revealPoetry();
+    }
+
+    // 右侧冬日情书从容逐字浮现
     const cursor = document.createElement('span');
     cursor.className = 'typing-cursor';
+    const toCharMs = Math.max(24, cfg.letterCharMs - 4);
+    const charMs = Math.max(24, cfg.letterCharMs);
+    const linePauseMs = Math.max(90, cfg.letterLinePauseMs);
 
-    let t = 80;
+    let t = baseLead + 80;
     let lastCharacterAt = t;
     const toChars = Array.from(this.blessing.to || '');
     if (toChars.length) {
@@ -355,10 +443,10 @@ export class Controls {
           this.poetryToEl.textContent = toChars.slice(0, i + 1).join('');
           this.poetryToEl.appendChild(cursor);
         }, t);
-        t += 36;
+        t += toCharMs;
       });
-      lastCharacterAt = t - 36;
-      t += 160;
+      lastCharacterAt = t - toCharMs;
+      t += linePauseMs;
     }
 
     (this.blessing.lines || []).forEach((lineText) => {
@@ -368,7 +456,7 @@ export class Controls {
 
       const chars = Array.from(lineText);
       if (!chars.length) {
-        t += 90;
+        t += Math.round(linePauseMs * 0.65);
         return;
       }
       chars.forEach((_, ci) => {
@@ -376,42 +464,58 @@ export class Controls {
           lineDiv.textContent = chars.slice(0, ci + 1).join('');
           lineDiv.appendChild(cursor);
         }, t);
-        t += 38;
+        t += charMs;
       });
-      lastCharacterAt = t - 38;
-      t += 120;
+      lastCharacterAt = t - charMs;
+      t += linePauseMs;
     });
 
-    // 最后一个字出现后淡出 3 秒，再检查是否有内容可播放。
+    // 最后一字落下后留出从容阅读停顿，再柔和淡出并衔接第三幕烟花秀
+    schedule(() => {
+      cursor.remove();
+    }, lastCharacterAt + 120);
+
+    const fadeStartAt = lastCharacterAt + Math.max(0, cfg.letterHoldMs);
     schedule(() => {
       cursor.remove();
       this.introPoetry.classList.add('is-fading');
       this.introPoetry.classList.remove('is-visible');
-      schedule(async () => {
+      schedule(() => {
         this._clearIntroPoetry();
-        if (!this._hasCustomBlessing()) {
-          const finaleRunId = this.poetryRunId;
-          await this.storedPhotosReady;
-          if (finaleRunId !== this.poetryRunId) return;
-          if (this.experience.mode !== 'TREE' || !this.experience.photoWall.items.some(photo => photo.dataUrl)) {
-            this._setOpeningPlaying(false);
-            return;
-          }
+        const hasPhotos = this.experience.photoWall.items.some((photo) => photo.dataUrl);
+        if (this.experience.mode !== 'TREE' || (!this.autoPlayOpeningFinale && !hasPhotos)) {
+          this._setOpeningPlaying(false);
+          this.startAmbientFireworks();
+          this.scheduleStarEasterHint?.();
+          return;
         }
+        const finaleRunId = this.poetryRunId;
         this._finaleFireworksActive = true;
         this._syncFireworksAudioDuck();
+        this._maybeShowFireworkTapHint?.();
         this.finale.play(this.blessing, () => {
-          if (this.experience.mode === 'TREE') this.experience.startPhotoFireworks();
           this._finaleFireworksActive = false;
           this._syncFireworksAudioDuck();
-          this._setOpeningPlaying(false);
+          if (this.experience.mode === 'TREE') {
+            if (hasPhotos) {
+              this._awaitingChoreographyEpilogue = true;
+              this._epilogueRunId = finaleRunId;
+            }
+            const started = this.experience.startPhotoFireworks();
+            if (!started || !hasPhotos) {
+              this._awaitingChoreographyEpilogue = false;
+              this._setOpeningPlaying(false);
+              this.startAmbientFireworks();
+              this.scheduleStarEasterHint?.();
+            }
+          } else {
+            this._setOpeningPlaying(false);
+            this.startAmbientFireworks();
+            this.scheduleStarEasterHint?.();
+          }
         });
-      }, 3000);
-    }, lastCharacterAt);
-  }
-
-  _initGreeting() {
-    this.greetingEl.textContent = this.savedGreeting;
+      }, Math.max(400, cfg.letterFadeMs));
+    }, fadeStartAt);
   }
 
   _initThemeDots() {
@@ -443,17 +547,23 @@ export class Controls {
       this.viewportH = this.experience.canvas.clientHeight || window.innerHeight;
       if (!this.hintEl || this.hintEl.classList.contains('is-toast')) return;
       const compact = this.experience.mobile || this.viewportW <= 820;
+      const photoTip = this.hasBuiltinPhotos || this.experience.photoWall.items.length > 0;
       if (compact) {
-        this.hintEl.textContent = this.shared
+        this.hintEl.textContent = photoTip
           ? '单指旋转 · 双指缩放 · 点击撒星光/照片'
-          : '单指旋转 · 双指缩放 · 点击撒星光 · 点击文字改祝福';
+          : '单指旋转 · 双指缩放 · 点击撒星光';
       } else {
-        this.hintEl.textContent =
-          '拖拽旋转 · 滚轮缩放 · 点击撒星光/照片 · G 抓照片 · Space 暂停 · X 星云';
+        this.hintEl.textContent = photoTip
+          ? '拖拽旋转 · 滚轮缩放 · 点击撒星光/照片 · L 星河之心 · X 星云 · G 抓照片'
+          : '拖拽旋转 · 滚轮缩放 · 点击撒星光 · L 星河之心 · X 星云 · Space 暂停';
       }
     };
     this._updateHintText();
     window.addEventListener('resize', this._updateHintText);
+  }
+
+  showToast(message, durationMs = 2600) {
+    this._showToast(message, durationMs);
   }
 
   _showToast(message, durationMs = 2600) {
@@ -508,271 +618,306 @@ export class Controls {
   syncModeUI() {
     const isScatter = this.experience.mode === 'SCATTER';
     const isFocus = this.experience.mode === 'FOCUS';
+    const isHeart = this.experience.mode === 'HEART';
     const hideGreeting = isScatter || isFocus;
+    const fwPlaying = Boolean(this.experience.photoFireworks?.playing);
     this._syncGreetingVisibility();
-    if (hideGreeting && this.openingPlaying) {
+    if (
+      (hideGreeting || isHeart) &&
+      this.openingPlaying &&
+      !this._inChoreographyEpilogue &&
+      !this._awaitingChoreographyEpilogue
+    ) {
       this.cancelIntroPoetry();
     }
-    this.modeLabel.textContent = isScatter ? '聚合成树' : '星云散开';
-    this.btnMode.classList.toggle('active', hideGreeting);
+    if (this.modeLabel) this.modeLabel.textContent = isScatter ? '聚合成树' : '星云散开';
+    this.btnMode?.classList?.toggle?.('active', hideGreeting);
+    if (this.btnHeart) {
+      this.btnHeart.classList.toggle('active', isHeart);
+      this.btnHeart.setAttribute('aria-pressed', String(isHeart));
+      this.btnHeart.textContent = isHeart ? '回到圣诞树' : '星河之心';
+    }
+    const isTree = !fwPlaying && !isHeart && !hideGreeting;
+    if (this.dockTree) {
+      this.dockTree.classList.toggle('active', isTree);
+      this.dockTree.setAttribute('aria-pressed', String(isTree));
+    }
+    if (this.dockHeart) {
+      this.dockHeart.classList.toggle('active', isHeart);
+      this.dockHeart.setAttribute('aria-pressed', String(isHeart));
+    }
+    if (this.dockScatter) {
+      this.dockScatter.classList.toggle('active', hideGreeting);
+      this.dockScatter.setAttribute('aria-pressed', String(hideGreeting));
+    }
   }
 
   _syncGreetingVisibility() {
-    const hidden = this.experience.mode !== 'TREE' || this.experience.photoFireworks.hasPhotos;
-    if (hidden && this.editingGreeting) this._finishEditGreeting(true);
-    this.greetingEl.inert = hidden;
-    this.greetingEl.classList.toggle('greeting-hidden', hidden);
+    const hidden =
+      (this.experience.mode !== 'TREE' && this.experience.mode !== 'HEART') ||
+      this.experience.photoFireworks.hasPhotos;
+    const target = this.greetingWrap || this.greetingEl;
+    if (target) {
+      target.inert = hidden;
+      target.classList.toggle('greeting-hidden', hidden);
+    }
   }
 
-  updateStatus({ count, ms, mode, theme, fps }) {
-    const modeText =
-      mode === 'SCATTER' ? '星云态' : mode === 'FOCUS' ? '照片聚焦' : '圣诞树';
-    const fpsPart = fps ? ` · ${fps} FPS` : '';
-    const timePart = ms !== undefined ? ` · ${ms} ms` : '';
-    this.statusEl.textContent = `${count.toLocaleString()} 粒子 · ${theme} · ${modeText}${fpsPart}${timePart}`;
+  _maybeShowHeartToast(durationMs = 3600, { force = false } = {}) {
+    if (this._heartToastShown && !force) return;
+    this._heartToastShown = true;
+    const tpl = this.gift?.heartToastTemplate || GIFT_CONFIG.heartToastTemplate;
+    if (!tpl) return;
+    const days = daysTogetherCount(this.gift?.sinceDate || GIFT_CONFIG.sinceDate);
+    const msg = days ? tpl.replace('{days}', String(days)) : tpl.replace(/在一起的第\s*\{days\}\s*天[，,]?\s*/, '');
+    this._showToast(msg, durationMs);
   }
 
-  syncPhotoFireworksUI(playing, failed) {
-    this.btnPhotoFireworks.classList.toggle('active', playing);
-    this.btnPhotoFireworks.setAttribute('aria-pressed', String(playing));
-    this.btnPhotoFireworks.textContent = playing ? '停止烟花' : '烟花秀';
-    this._syncGreetingVisibility();
+  _maybeShowFireworkTapHint() {
+    if (this._fireworkTapHintShown) return;
+    this._fireworkTapHintShown = true;
+    this._showToast('✦ 轻点夜空，放一朵属于你的烟花 ✦', 3200);
+  }
+
+  markStarEasterDiscovered() {
+    this._starEasterDiscovered = true;
+    clearTimeout(this._starHintTimer);
+    this._starHintTimer = 0;
+  }
+
+  scheduleStarEasterHint() {
+    if (this._starEasterDiscovered) return;
+    clearTimeout(this._starHintTimer);
+    this._starHintTimer = setTimeout(() => {
+      if (
+        this._starEasterDiscovered ||
+        this.openingPlaying ||
+        this.experience.photoFireworks.playing ||
+        this.finale?.isPlaying
+      ) {
+        return;
+      }
+      if (this.experience.mode === 'TREE' || this.experience.mode === 'HEART') {
+        this._showToast('✦ 小彩蛋：连点树顶星 3 次，有隐藏流星雨 ✦', 4400);
+      }
+    }, 28000);
+  }
+
+  capturePostcard() {
+    try {
+      const sceneCanvas = this.experience.captureFrame();
+      const dataUrl = renderKeepsakePostcard({
+        sceneCanvas,
+        finaleCanvas: this.finale?.canvas || null,
+        gift: this.gift || GIFT_CONFIG,
+        themeAccent: this.experience.targetTheme?.accent || '#f3d5b5',
+      });
+      if (!dataUrl) {
+        this._showToast('明信片生成失败，请稍后重试。', 2600);
+        return;
+      }
+      this._postcardDataUrl = dataUrl;
+      this.sound?.playSfx('flip');
+      if (this.postcardModal && this.postcardImg) {
+        this.postcardImg.src = dataUrl;
+        this.postcardModal.classList.remove('hidden');
+        this.setToolbarHidden(true);
+      } else {
+        triggerPostcardDownload(dataUrl);
+        this._showToast('✦ 星河明信片已保存 ✦', 2600);
+      }
+    } catch {
+      this._showToast('当前环境暂不支持导出截图。', 2600);
+    }
+  }
+
+  closePostcard() {
+    if (!this.postcardModal) return;
+    this.postcardModal.classList.add('hidden');
+  }
+
+  _isLightboxOpen() {
+    return Boolean(
+      this.photoLightbox &&
+      !this.photoLightbox.classList.contains('hidden') &&
+      this._lightboxPhotoId
+    );
+  }
+
+  _preloadLightboxUrl(url) {
+    if (!url || this._lightboxPreloaded?.has(url) || typeof Image !== 'function') return;
+    this._lightboxPreloaded.add(url);
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+  }
+
+  syncPhotoLightbox(photoId) {
+    if (photoId) {
+      this.openPhotoLightbox(photoId);
+    } else {
+      this._hidePhotoLightboxDom();
+    }
+  }
+
+  openPhotoLightbox(photoId) {
+    if (!this.photoLightbox || !this.lightboxImg) return;
+    const items = this.experience?.photoWall?.items || [];
+    const idx = items.findIndex((it) => it.id === photoId);
+    if (idx === -1) return;
+    const item = items[idx];
+
+    clearTimeout(this._lightboxCloseTimer);
+    this._lightboxCloseTimer = 0;
+    clearTimeout(this._lightboxSwitchTimer);
+    this._lightboxSwitchTimer = 0;
+
+    const wasOpen = !this.photoLightbox.classList.contains('hidden') && this._lightboxPhotoId && this._lightboxPhotoId !== photoId;
+    this._lightboxPhotoId = photoId;
+
+    if (this.lightboxCounter) {
+      const cur = String(idx + 1).padStart(2, '0');
+      const total = String(items.length).padStart(2, '0');
+      this.lightboxCounter.textContent = `${cur} / ${total}`;
+    }
+
+    const showNav = items.length > 1;
+    for (const btn of [this.btnLightboxPrev, this.btnLightboxNext, this.btnLightboxPrevMobile, this.btnLightboxNextMobile]) {
+      if (btn) btn.hidden = !showNav;
+    }
+
+    const imgEl = this.lightboxImg;
+    if (wasOpen) {
+      imgEl.classList.add('is-switching');
+      const finishSwitch = () => {
+        clearTimeout(this._lightboxSwitchTimer);
+        this._lightboxSwitchTimer = 0;
+        imgEl.classList.remove('is-switching');
+      };
+      imgEl.onload = finishSwitch;
+      imgEl.onerror = finishSwitch;
+      this._lightboxSwitchTimer = setTimeout(finishSwitch, 140);
+    } else {
+      imgEl.classList.remove('is-switching');
+    }
+    if (item.dataUrl && imgEl.getAttribute('src') !== item.dataUrl) {
+      imgEl.src = item.dataUrl;
+    }
+
+    // 静默预加载前后相邻 1 张原图，左右切图丝滑零白闪
+    if (items.length > 1) {
+      this._preloadLightboxUrl(items[(idx + 1) % items.length]?.dataUrl);
+      this._preloadLightboxUrl(items[(idx - 1 + items.length) % items.length]?.dataUrl);
+    }
+
+    this.photoLightbox.classList.remove('hidden');
+    document.body.classList.add('lightbox-open');
+    requestAnimationFrame(() => {
+      if (this._lightboxPhotoId === photoId) {
+        this.photoLightbox?.classList?.add('is-open');
+      }
+    });
+  }
+
+  _hidePhotoLightboxDom() {
+    this._lightboxPhotoId = null;
+    clearTimeout(this._lightboxSwitchTimer);
+    this._lightboxSwitchTimer = 0;
+    document.body?.classList?.remove('lightbox-open');
+    if (!this.photoLightbox || this.photoLightbox.classList.contains('hidden')) return;
+    this.photoLightbox.classList.remove('is-open');
+    clearTimeout(this._lightboxCloseTimer);
+    this._lightboxCloseTimer = setTimeout(() => {
+      this._lightboxCloseTimer = 0;
+      if (!this._lightboxPhotoId) {
+        this.photoLightbox?.classList?.add('hidden');
+      }
+    }, 280);
+  }
+
+  closePhotoLightbox() {
+    if (this.experience?.mode === 'FOCUS') {
+      this.experience.exitFocus();
+    }
+    this._hidePhotoLightboxDom();
+  }
+
+  stepPhotoLightbox(delta) {
+    const items = this.experience?.photoWall?.items || [];
+    if (items.length < 2) return;
+    const currentId = this._lightboxPhotoId || this.experience.focusedPhotoId;
+    const idx = items.findIndex((it) => it.id === currentId);
+    const base = idx === -1 ? 0 : idx;
+    const next = items[(base + delta + items.length) % items.length];
+    if (next) {
+      this.experience.focusPhoto(next.id);
+    }
+  }
+
+  tryLaunchInteractiveFirework(clientX, clientY) {
+    if (!this.finale?.isPlaying) return false;
+    const canvas = this.experience?.canvas;
+    const rect = canvas?.getBoundingClientRect?.();
+    const w = rect?.width || window.innerWidth || 1;
+    const h = rect?.height || window.innerHeight || 1;
+    const left = rect?.left || 0;
+    const top = rect?.top || 0;
+    const normX = Math.max(0.08, Math.min(0.92, (clientX - left) / w));
+    const normY = Math.max(0.14, Math.min(0.76, (clientY - top) / h));
+    return this.finale.launchInteractive(normX, normY);
+  }
+
+  syncPhotoFireworksUI(playing, failed, completion) {
+    this.btnPhotoFireworks?.classList?.toggle?.('active', playing);
+    this.btnPhotoFireworks?.setAttribute?.('aria-pressed', String(playing));
+    if (this.btnPhotoFireworks) this.btnPhotoFireworks.textContent = playing ? '停止烟花' : '烟花秀';
+    if (this.dockFireworks) {
+      this.dockFireworks.classList.toggle('active', playing);
+      this.dockFireworks.setAttribute('aria-pressed', String(playing));
+      this.dockFireworks.textContent = playing ? '停烟花' : '烟花秀';
+    }
+    if (this.dockTree) {
+      const isTree = !playing && this.experience.mode === 'TREE';
+      this.dockTree.classList.toggle('active', isTree);
+      this.dockTree.setAttribute('aria-pressed', String(isTree));
+    }
+    this._syncGreetingVisibility?.();
     if (!playing && this.plainFireworksActive) {
       this.plainFireworksActive = false;
-      this.finale.cancel();
+      this.finale?.cancel?.();
     }
-    this._syncFireworksAudioDuck();
+    this._syncFireworksAudioDuck?.();
     if (failed) {
-      this.openPhotoModal();
-      this._setPhotoModalStatus('这些照片暂时无法读取，烟花秀没有播放。');
+      this._showToast?.('照片暂时无法读取，烟花秀已跳过。', 3200);
+    }
+
+    if (playing) {
+      this.stopAmbientFireworks();
+      return;
+    }
+
+    if (completion && !failed && this._awaitingChoreographyEpilogue) {
+      const runId = this._epilogueRunId;
+      this._awaitingChoreographyEpilogue = false;
+      this._startChoreographyEpilogue(runId);
+      return;
+    }
+
+    if (this._awaitingChoreographyEpilogue) {
+      this._awaitingChoreographyEpilogue = false;
+      this._setOpeningPlaying(false);
+    }
+
+    if (!this.openingPlaying && !this._inChoreographyEpilogue) {
+      this.startAmbientFireworks();
+      this.scheduleStarEasterHint?.();
     }
   }
 
   playFireworksWithoutPhotos(complete) {
     this.plainFireworksActive = true;
+    this._maybeShowFireworkTapHint?.();
     this.finale.play(this.blessing, complete, { standalone: true });
-  }
-
-  async _loadStoredPhotos() {
-    if (!this.photoStore) return;
-    await this.photoStore.init();
-    const list = await this.photoStore.getAll();
-    for (const item of list) {
-      this.experience.photoWall.addPhoto(item);
-    }
-    this.refreshPhotoUI();
-  }
-
-  _setPhotoModalStatus(message) {
-    if (!this.photoModalStatus) return;
-    this.photoModalStatus.textContent = message || '';
-    this.photoModalStatus.classList.toggle('hidden', !message);
-  }
-
-  refreshPhotoUI() {
-    const items = this.experience.photoWall.items;
-    const count = items.length;
-    this.photoBadge.textContent = String(count);
-    this.photoBadge.classList.toggle('hidden', count === 0);
-
-    if (this.photoModalTitle) {
-      this.photoModalTitle.textContent = this.shared
-        ? '星河照片挂件'
-        : `星河照片挂件（${count} / ${MAX_SHARE_PHOTOS}）`;
-    }
-    if (!this.shared) {
-      if (this.btnPhotoUpload) {
-        this.btnPhotoUpload.disabled = count >= MAX_SHARE_PHOTOS;
-      }
-      if (count >= MAX_SHARE_PHOTOS && !this.photoModalStatus?.textContent) {
-        this._setPhotoModalStatus(
-          `每位用户最多上传 ${MAX_SHARE_PHOTOS} 张照片，如需更换请先删除已有照片。`
-        );
-      } else if (
-        count < MAX_SHARE_PHOTOS &&
-        this.photoModalStatus?.textContent?.includes('如需更换请先删除')
-      ) {
-        this._setPhotoModalStatus('');
-      }
-    }
-
-    this.photoGrid.innerHTML = '';
-    if (!count) {
-      const empty = document.createElement('div');
-      empty.className = 'photo-empty';
-      empty.textContent = '暂无挂件照片，点击「上传照片」即可添加到圣诞树。';
-      this.photoGrid.appendChild(empty);
-      return;
-    }
-
-    for (const item of items) {
-      const card = document.createElement('div');
-      card.className = 'photo-thumb-card';
-      card.title = '点击在 3D 场景中聚焦观赏';
-
-      const img = document.createElement('img');
-      img.src = item.dataUrl;
-      img.alt = '照片挂件';
-
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'photo-thumb-del';
-      del.textContent = '×';
-      del.title = '删除照片';
-      del.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        await this.photoStore?.remove(item.id);
-        this.experience.photoWall.removePhoto(item.id);
-        if (this.experience.focusedPhotoId === item.id) {
-          this.experience.exitFocus();
-        }
-        this.refreshPhotoUI();
-      });
-
-      card.addEventListener('click', () => {
-        if (!this.experience.photoWall.visible) {
-          this.experience.photoWall.setVisible(true);
-        }
-        this.closePhotoModal();
-        this.experience.focusPhoto(item.id);
-        this.syncModeUI();
-      });
-
-      card.appendChild(img);
-      if (!this.shared) card.appendChild(del);
-      this.photoGrid.appendChild(card);
-    }
-  }
-
-  openPhotoModal() {
-    this._setPhotoModalStatus('');
-    this.refreshPhotoUI();
-    this.photoModal.classList.remove('hidden');
-  }
-
-  closePhotoModal() {
-    this.photoModal.classList.add('hidden');
-  }
-
-  setCamCollapsed(collapsed) {
-    this.camCollapsed = Boolean(collapsed);
-    this.camHud?.classList.toggle('is-collapsed', this.camCollapsed);
-    this.handController?.setPreviewVisible(!this.camCollapsed);
-    if (this.btnCamCollapse) {
-      this.btnCamCollapse.textContent = this.camCollapsed ? '展开' : '收起';
-      this.btnCamCollapse.setAttribute('aria-label', this.camCollapsed ? '展开摄像头画面' : '收起摄像头画面');
-    }
-  }
-
-  handleCamState({ active, loading, message, error, progress }) {
-    const isActive = Boolean(active);
-    this.btnCam.classList.toggle('active', isActive);
-    document.body.classList.toggle('gesture-active', isActive);
-    this.experience.setGesturePerformanceMode(isActive);
-    if (isActive) {
-      this.handController?.setPreviewVisible(!this.camCollapsed);
-    } else {
-      this.updateReticle({ visible: false });
-    }
-    if (active || loading || error) {
-      this.camHud.classList.remove('hidden');
-    } else {
-      this.camHud.classList.add('hidden');
-    }
-    if (this.camProgress && this.camProgressBar) {
-      if (loading && typeof progress === 'number') {
-        this.camProgress.classList.remove('hidden');
-        this.camProgressBar.style.width = `${Math.max(4, Math.min(100, progress))}%`;
-      } else {
-        this.camProgress.classList.add('hidden');
-        this.camProgressBar.style.width = '0%';
-      }
-    }
-    if (error) {
-      this.setCamCollapsed(false);
-      this.camError.textContent = error;
-      this.camError.classList.remove('hidden');
-      this.gestureBadge.textContent = '手势不可用';
-      this.gestureBadge.classList.remove('active');
-    } else {
-      this.camError.classList.add('hidden');
-      if (message) {
-        this.gestureBadge.textContent = message;
-      }
-    }
-  }
-
-  handleGestureLabel(text, detected) {
-    this.gestureBadge.textContent = text;
-    this.gestureBadge.classList.toggle('active', Boolean(detected));
-    if (!detected) {
-      this.updateReticle({ visible: false });
-    }
-  }
-
-  updateReticle({ visible, x = 0.5, y = 0.5, locked = false, pinching = false }) {
-    if (!this.handReticle) return;
-    const prev = this._lastReticle;
-    if (!visible) {
-      if (!prev.visible) return;
-      prev.visible = false;
-      prev.locked = false;
-      prev.pinching = false;
-      this.handReticle.classList.add('hidden');
-      this.handReticle.classList.remove('is-locked', 'is-pinching');
-      return;
-    }
-
-    if (!prev.visible) {
-      this.handReticle.classList.remove('hidden');
-    }
-    const nextLocked = Boolean(locked);
-    if (nextLocked !== prev.locked) {
-      this.handReticle.classList.toggle('is-locked', nextLocked);
-      prev.locked = nextLocked;
-    }
-    const nextPinching = Boolean(pinching);
-    if (nextPinching !== prev.pinching) {
-      this.handReticle.classList.toggle('is-pinching', nextPinching);
-      prev.pinching = nextPinching;
-    }
-    const px = (x * this.viewportW).toFixed(1);
-    const py = (y * this.viewportH).toFixed(1);
-    if (!prev.visible || px !== prev.px || py !== prev.py) {
-      this.handReticle.style.translate = `calc(${px}px - 50%) calc(${py}px - 50%)`;
-      prev.px = px;
-      prev.py = py;
-    }
-    prev.visible = true;
-  }
-
-  _beginEditGreeting() {
-    if (this.shared || this.editingGreeting) return;
-    this.editingGreeting = true;
-    this.savedGreeting = this.greetingEl.textContent.trim() || DEFAULT_GREETING;
-    this.greetingEl.contentEditable = 'true';
-    this.greetingEl.focus();
-
-    const sel = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(this.greetingEl);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-
-  _finishEditGreeting(save) {
-    if (!this.editingGreeting) return;
-    this.editingGreeting = false;
-    this.greetingEl.contentEditable = 'false';
-
-    if (save) {
-      const next = this.greetingEl.textContent.replace(/\s+/g, ' ').trim();
-      this.savedGreeting = next || DEFAULT_GREETING;
-      this.greetingEl.textContent = this.savedGreeting;
-      localStorage.setItem(GREETING_STORAGE_KEY, this.savedGreeting);
-    } else {
-      this.greetingEl.textContent = this.savedGreeting;
-    }
   }
 
   syncFullscreenUI() {
@@ -835,15 +980,27 @@ export class Controls {
     const moveFocus = hidden ? toolbar.contains(document.activeElement) : document.activeElement === this.btnToolbarShow;
     this.toolbarHidden = Boolean(hidden);
     toolbar.inert = this.toolbarHidden;
+    if (this.quickDock) this.quickDock.inert = !this.toolbarHidden;
     document.body.classList.toggle('toolbar-hidden', this.toolbarHidden);
     this.btnToolbarShow.classList.toggle('hidden', !this.toolbarHidden);
     if (moveFocus) (hidden ? this.btnToolbarShow : this.btnRotate).focus({ preventScroll: true });
   }
 
   startFireworks() {
+    this.ensurePhotosLoaded?.();
     if (this.experience.photoFireworks.playing || !this.experience.startPhotoFireworks()) return;
+    this.stopAmbientFireworks();
     this.cancelIntroPoetry();
     if (this.experience.mobile || this.viewportW <= 820) this.setToolbarHidden(true);
+  }
+
+  _toggleHeartMode() {
+    this._interruptChoreography();
+    const nextMode = this.experience.mode === 'HEART' ? 'TREE' : 'HEART';
+    this.experience.setMode(nextMode);
+    this.syncModeUI();
+    this.sound?.playSfx(nextMode === 'HEART' ? 'theme' : 'gather');
+    if (nextMode === 'HEART') this._maybeShowHeartToast();
   }
 
   _bindEvents() {
@@ -857,14 +1014,22 @@ export class Controls {
       this.syncModeUI();
     });
 
+    this.btnHeart?.addEventListener('click', () => {
+      this._toggleHeartMode();
+    });
+
     this.btnMode.addEventListener('click', () => {
-      const nextMode = this.experience.mode === 'TREE' ? 'SCATTER' : 'TREE';
+      this._interruptChoreography();
+      const nextMode = this.experience.mode === 'SCATTER' ? 'TREE' : 'SCATTER';
+      if (nextMode === 'SCATTER') this.ensurePhotosLoaded?.();
       this.experience.setMode(nextMode);
       this.syncModeUI();
       this.sound?.playSfx(nextMode === 'SCATTER' ? 'explode' : 'gather');
     });
+
     this.btnPhotoFireworks.addEventListener('click', () => {
       if (this.experience.photoFireworks.playing) {
+        this._interruptChoreography();
         this.experience.photoFireworks.stop();
         return;
       }
@@ -875,108 +1040,50 @@ export class Controls {
       this.experience.setQuality(e.target.value);
     });
 
-    this.btnCam.addEventListener('click', () => {
-      this.handController.toggle();
-    });
+    this.btnSnapshot?.addEventListener('click', () => this.capturePostcard());
 
-    this.btnCamCollapse?.addEventListener('click', () => {
-      this.setCamCollapsed(!this.camCollapsed);
-    });
-
-    this.btnCamClose.addEventListener('click', () => {
-      this.handController.stop();
-    });
-
-    this.btnPhotos?.addEventListener('click', () => this.openPhotoModal());
-    this.btnBlessing?.addEventListener('click', () => this.openBlessingModal());
-    this.poetryLetter?.addEventListener('click', () => this.openBlessingModal());
-    this.btnBlessingClose?.addEventListener('click', () => this.closeBlessingModal());
-    this.btnBlessingCancel?.addEventListener('click', () => this.closeBlessingModal());
-    this.blessingModal?.addEventListener('click', (e) => {
-      if (e.target === this.blessingModal) this.closeBlessingModal();
-    });
-    this.btnBlessingReset?.addEventListener('click', () => {
-      this.inputBlessingTo.value = DEFAULT_BLESSING.to;
-      this.inputBlessingBody.value = DEFAULT_BLESSING.lines.join('\n');
-      this.inputBlessingSender.value = '';
-      this.inputBlessingFirework.value = '';
-    });
-    this.btnBlessingSave?.addEventListener('click', () => {
-      const to = this.inputBlessingTo.value.trim();
-      const lines = this.inputBlessingBody.value
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      this.blessing = {
-        ...(to || lines.length ? { to, lines } : DEFAULT_BLESSING),
-        sender: this.inputBlessingSender.value.trim(),
-        fireworkText: this.inputBlessingFirework.value.trim(),
-      };
-      localStorage.setItem(BLESSING_STORAGE_KEY, JSON.stringify(this.blessing));
-      this.closeBlessingModal();
-      if (this.experience.mode !== 'TREE') this.experience.setMode('TREE');
-      if (this.experience.introCompleted) this.playIntroPoetry();
-    });
-    this.btnPhotoClose?.addEventListener('click', () => this.closePhotoModal());
-    this.photoModal?.addEventListener('click', (e) => {
-      if (e.target === this.photoModal) this.closePhotoModal();
-    });
-
-    this.btnPhotoUpload?.addEventListener('click', () => this.photoInput.click());
-    this.photoInput?.addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files || []);
-      e.target.value = '';
-      if (!files.length) return;
-      const remaining = Math.max(0, MAX_SHARE_PHOTOS - this.experience.photoWall.items.length);
-      if (remaining <= 0) {
-        this._setPhotoModalStatus(
-          `每位用户最多上传 ${MAX_SHARE_PHOTOS} 张照片，请先删除部分照片后再上传。`
-        );
-        this.refreshPhotoUI();
-        return;
+    this.btnLightboxClose?.addEventListener('click', () => this.closePhotoLightbox());
+    this.btnLightboxPrev?.addEventListener('click', () => this.stepPhotoLightbox(-1));
+    this.btnLightboxNext?.addEventListener('click', () => this.stepPhotoLightbox(1));
+    this.btnLightboxPrevMobile?.addEventListener('click', () => this.stepPhotoLightbox(-1));
+    this.btnLightboxNextMobile?.addEventListener('click', () => this.stepPhotoLightbox(1));
+    this.photoLightbox?.addEventListener('click', (e) => {
+      if (e.target === this.photoLightbox || e.target.classList?.contains('lightbox-stage')) {
+        this.closePhotoLightbox();
       }
-      const accepted = files.slice(0, remaining);
-      const skipped = files.length - accepted.length;
-      let added = 0;
-      for (const file of accepted) {
-        if (this.experience.photoWall.items.length >= MAX_SHARE_PHOTOS) break;
-        try {
-          const normalized = await normalizeImageFile(file);
-          const item = {
-            id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            ...normalized,
-          };
-          await this.photoStore?.add(item);
-          this.experience.photoWall.addPhoto(item);
-          added++;
-        } catch (err) {
-          console.warn('Upload photo skipped:', err);
-        }
-      }
-      if (skipped > 0) {
-        this._setPhotoModalStatus(
-          `每位用户最多上传 ${MAX_SHARE_PHOTOS} 张照片，已添加前 ${added} 张（超出 ${skipped} 张未导入）。`
-        );
+    });
+    this.photoLightbox?.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        this._lightboxTouchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
       } else {
-        this._setPhotoModalStatus('');
+        this._lightboxTouchStart = null;
       }
-      if (!this.experience.photoWall.visible) {
-        this.experience.photoWall.setVisible(true);
+    }, { passive: true });
+    this.photoLightbox?.addEventListener('touchend', (e) => {
+      const start = this._lightboxTouchStart;
+      this._lightboxTouchStart = null;
+      if (!start || !e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - start.x;
+      const dy = e.changedTouches[0].clientY - start.y;
+      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        this.stepPhotoLightbox(dx < 0 ? 1 : -1);
       }
-      this.refreshPhotoUI();
+    }, { passive: true });
+
+    this.btnPostcardDownload?.addEventListener('click', () => {
+      if (this._postcardDataUrl) {
+        triggerPostcardDownload(this._postcardDataUrl);
+        this._showToast('✦ 星河明信片已保存 ✦', 2400);
+      }
     });
 
-    this.btnPhotoClear?.addEventListener('click', async () => {
-      await this.photoStore?.clear();
-      this.experience.photoWall.clear();
-      if (this.experience.mode === 'FOCUS') {
-        this.experience.exitFocus();
-      }
-      this._setPhotoModalStatus('');
-      this.refreshPhotoUI();
+    this.btnPostcardClose?.addEventListener('click', () => this.closePostcard());
+    this.postcardModal?.addEventListener('click', (e) => {
+      if (e.target === this.postcardModal) this.closePostcard();
     });
 
     this.btnReset.addEventListener('click', () => {
+      this._interruptChoreography();
       const prevMode = this.experience.mode;
       this.experience.resetView();
       this.syncModeUI();
@@ -991,27 +1098,71 @@ export class Controls {
     this.btnSound?.addEventListener('click', () => this.sound?.toggle());
     this.btnMusicNext?.addEventListener('click', () => this._switchTrack());
 
-    this.greetingEl.addEventListener('click', () => this._beginEditGreeting());
-    this.greetingEl.addEventListener('blur', () => this._finishEditGreeting(true));
-    this.greetingEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        this._finishEditGreeting(true);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        this._finishEditGreeting(false);
+    this.dockTree?.addEventListener('click', () => {
+      this._interruptChoreography();
+      const prevMode = this.experience.mode;
+      const wasFireworks = this.experience.photoFireworks.playing;
+      this.experience.setMode('TREE');
+      this.syncModeUI();
+      if (prevMode !== 'TREE' || wasFireworks) this.sound?.playSfx('gather');
+    });
+
+    this.dockHeart?.addEventListener('click', () => {
+      this._interruptChoreography();
+      if (this.experience.mode === 'HEART') {
+        this.experience.triggerSparkAtNDC(0, 0.08);
+        return;
       }
+      this.experience.setMode('HEART');
+      this.syncModeUI();
+      this.sound?.playSfx('theme');
+      this._maybeShowHeartToast();
+    });
+
+    this.dockScatter?.addEventListener('click', () => {
+      this._interruptChoreography();
+      if (this.experience.mode === 'SCATTER') return;
+      this.ensurePhotosLoaded?.();
+      this.experience.setMode('SCATTER');
+      this.syncModeUI();
+      this.sound?.playSfx('explode');
+    });
+
+    this.dockFireworks?.addEventListener('click', () => {
+      if (this.experience.photoFireworks.playing) {
+        this._interruptChoreography();
+        this.experience.photoFireworks.stop();
+        return;
+      }
+      this.startFireworks();
     });
 
     document.addEventListener('keydown', (e) => {
-      if (this.editingGreeting || document.getElementById('tree-share-dialog').open) return;
-      if (e.key === 'Escape') {
-        if (this.blessingModal && !this.blessingModal.classList.contains('hidden')) {
-          this.closeBlessingModal();
+      if (document.body.classList.contains('curtain-open')) return;
+      if (this._isLightboxOpen()) {
+        if (e.key === 'Escape') {
+          this.closePhotoLightbox();
           return;
         }
-        if (!this.photoModal.classList.contains('hidden')) {
-          this.closePhotoModal();
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          this.stepPhotoLightbox(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          this.stepPhotoLightbox(1);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        if (this.postcardModal && !this.postcardModal.classList.contains('hidden')) {
+          this.closePostcard();
+          return;
+        }
+        if (this.openingPlaying || this._inChoreographyEpilogue || this._awaitingChoreographyEpilogue) {
+          this._interruptChoreography();
+          if (this.experience.photoFireworks.playing) this.experience.photoFireworks.stop();
           return;
         }
         if (this.experience.photoFireworks.playing) {
@@ -1034,16 +1185,24 @@ export class Controls {
         this.experience.setAutoRotate(!this.experience.autoRotate);
         this.syncRotateUI();
       } else if (k === 'x' || k === '2') {
-        const nextMode = this.experience.mode === 'TREE' ? 'SCATTER' : 'TREE';
+        this._interruptChoreography();
+        const nextMode = this.experience.mode === 'SCATTER' ? 'TREE' : 'SCATTER';
+        if (nextMode === 'SCATTER') this.ensurePhotosLoaded?.();
         this.experience.setMode(nextMode);
         this.syncModeUI();
         this.sound?.playSfx(nextMode === 'SCATTER' ? 'explode' : 'gather');
+      } else if (k === 'l' || k === '3') {
+        this._toggleHeartMode();
       } else if (k === 't' || k === '1') {
+        this._interruptChoreography();
         const prevMode = this.experience.mode;
         this.experience.setMode('TREE');
         this.syncModeUI();
         if (prevMode !== 'TREE') this.sound?.playSfx('gather');
+      } else if (k === 's') {
+        this.capturePostcard();
       } else if (k === 'r') {
+        this._interruptChoreography();
         const prevMode = this.experience.mode;
         this.experience.resetView();
         this.syncModeUI();
@@ -1052,11 +1211,11 @@ export class Controls {
         this.experience.replayIntro();
         this.syncModeUI();
       } else if (k === 'g') {
+        this._interruptChoreography();
+        this.ensurePhotosLoaded?.();
         if (this.experience.photoWall.hasVisiblePhotos()) {
           this.experience.grabNearestPhoto(0, 0);
           this.syncModeUI();
-        } else {
-          this.openPhotoModal();
         }
       } else if (k === 'f') {
         this._toggleFullscreen();

@@ -27,7 +27,7 @@ void main() {
 `;
 
 export class ShootingStar {
-  constructor(initialDelay = 3.5) {
+  constructor(initialDelay = 3.5, ambient = true) {
     this.positions = new Float32Array(12);
     this.geometry = new THREE.BufferGeometry();
     this.posAttr = new THREE.BufferAttribute(this.positions, 3);
@@ -60,6 +60,8 @@ export class ShootingStar {
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
 
+    this.ambient = ambient;
+    this.pendingTrigger = false;
     this.active = false;
     this.cooldown = initialDelay;
     this.age = 0;
@@ -76,6 +78,13 @@ export class ShootingStar {
     this._rightXZ = new THREE.Vector3();
     this._viewDir = new THREE.Vector3();
     this._side = new THREE.Vector3();
+  }
+
+  triggerNow(delay = 0) {
+    this.pendingTrigger = true;
+    this.active = false;
+    this.mesh.visible = false;
+    this.cooldown = Math.max(0, delay);
   }
 
   _spawn(camera) {
@@ -124,8 +133,10 @@ export class ShootingStar {
     }
 
     if (!this.active) {
+      if (!this.ambient && !this.pendingTrigger) return;
       this.cooldown -= dt;
       if (this.cooldown > 0) return;
+      this.pendingTrigger = false;
       this._spawn(camera);
     }
 
@@ -134,7 +145,7 @@ export class ShootingStar {
     if (p >= 1) {
       this.active = false;
       this.mesh.visible = false;
-      this.cooldown = 6.5 + Math.random() * 5.0;
+      this.cooldown = this.ambient ? 6.5 + Math.random() * 5.0 : Infinity;
       return;
     }
 

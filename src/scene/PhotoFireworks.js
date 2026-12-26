@@ -6,6 +6,7 @@ const VIEW_HEIGHT = 2 * DISTANCE * Math.tan(THREE.MathUtils.degToRad(FOV / 2));
 const SHOT_SECONDS = 4.55;
 const LAUNCH_SECONDS = 0.64;
 const STAGGER_SECONDS = 1;
+const MONTAGE_STAGGER_SECONDS = 0.44;
 const PHOTO_CUTOFF = 1.2;
 const SPARK_RAYS = 228;
 const SPARK_TAIL = 6;
@@ -14,22 +15,65 @@ const CENTER_SLOT = [0.50, 0.50, 0.90, 0.82];
 const PORTRAIT_SLOTS = {
   2: [[0.46, 0.285, 0.84, 0.39], [0.54, 0.715, 0.84, 0.39]],
   3: [[0.49, 0.50, 0.84, 0.265], [0.46, 0.20, 0.84, 0.265], [0.54, 0.79, 0.84, 0.265]],
+  4: [
+    [0.26, 0.275, 0.42, 0.39],
+    [0.74, 0.275, 0.42, 0.39],
+    [0.26, 0.725, 0.42, 0.39],
+    [0.74, 0.725, 0.42, 0.39],
+  ],
 };
 const LANDSCAPE_SLOTS = {
   2: [[0.25, 0.50, 0.44, 0.80], [0.75, 0.50, 0.44, 0.80]],
   3: [[0.50, 0.50, 0.32, 0.78], [0.165, 0.47, 0.30, 0.78], [0.835, 0.53, 0.30, 0.78]],
+  4: [
+    [0.26, 0.27, 0.42, 0.40],
+    [0.74, 0.27, 0.42, 0.40],
+    [0.26, 0.73, 0.42, 0.40],
+    [0.74, 0.73, 0.42, 0.40],
+  ],
 };
 
 const MOBILE_CENTER_SLOT = [0.50, 0.50, 0.92, 0.90];
 const MOBILE_PORTRAIT_SLOTS = {
   2: [[0.49, 0.265, 0.90, 0.43], [0.51, 0.735, 0.90, 0.43]],
   3: [[0.50, 0.50, 0.90, 0.288], [0.49, 0.182, 0.90, 0.288], [0.51, 0.818, 0.90, 0.288]],
+  4: [
+    [0.255, 0.265, 0.435, 0.405],
+    [0.745, 0.265, 0.435, 0.405],
+    [0.255, 0.735, 0.435, 0.405],
+    [0.745, 0.735, 0.435, 0.405],
+  ],
 };
 const MOBILE_LANDSCAPE_SLOTS = {
   2: [[0.25, 0.50, 0.453, 0.89], [0.75, 0.50, 0.453, 0.89]],
   3: [[0.50, 0.50, 0.32, 0.89], [0.164, 0.50, 0.302, 0.89], [0.836, 0.50, 0.302, 0.89]],
+  4: [
+    [0.255, 0.265, 0.435, 0.41],
+    [0.745, 0.265, 0.435, 0.41],
+    [0.255, 0.735, 0.435, 0.41],
+    [0.745, 0.735, 0.435, 0.41],
+  ],
 };
 const MOBILE_GROUP_TAILS = [[], [1], [2], [1, 2], [1, 2, 1], [2, 1, 2]];
+
+export function buildFireworkWaveSizes(total, { montage = false } = {}) {
+  if (total <= 0) return [];
+  if (montage && total >= 10) {
+    // 集体回忆蒙太奇波次：1 张主角独映 -> 3 张星群渐起 -> 4 张 2×2 星群齐放
+    const groups = [1, 3];
+    let remaining = total - 4;
+    while (remaining >= 4) {
+      groups.push(4);
+      remaining -= 4;
+    }
+    if (remaining > 0) groups.push(remaining);
+    return groups;
+  }
+  const groups = [];
+  for (let remaining = total; remaining >= 6; remaining -= 6) groups.push(1, 2, 3);
+  groups.push(...MOBILE_GROUP_TAILS[total % 6]);
+  return groups;
+}
 
 export function fireworkPhotoLayout(width, height, aspect, slot, slots = 1, mobile = false) {
   const compact = width / height < PHOTO_CUTOFF;
@@ -70,15 +114,30 @@ export function sampleFireworkImage(rgba, width, height) {
   };
 }
 
-async function loadPhoto(dataUrl) {
+const PHOTO_CLOUD_CACHE = new Map();
+
+async function loadPhoto(dataUrl, mobile = false) {
+  const cacheKey = `${mobile ? 'm' : 'd'}:${dataUrl}`;
+  const cached = PHOTO_CLOUD_CACHE.get(cacheKey);
+  if (cached) return cached;
+
   const image = new Image();
+  image.decoding = 'async';
   if (/^https?:\/\//i.test(dataUrl)) image.crossOrigin = 'anonymous';
   image.src = dataUrl;
   await image.decode();
 
+  // 多图连解时主动让出 12ms 主线程帧时间片，避免手机端波次衔接出现微卡
+  if (PHOTO_CLOUD_CACHE.size > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 12));
+  }
+
   const width = image.naturalWidth;
   const height = image.naturalHeight;
-  const ratio = Math.min(310 / Math.max(width, height), Math.sqrt(38000 / (width * height)));
+  // 20 张集体回忆四格齐放时控制单张点数（移动端 14k / 桌面端 24k），4 格并发满帧不掉帧
+  const maxSide = mobile ? 200 : 256;
+  const maxPoints = mobile ? 14000 : 24000;
+  const ratio = Math.min(maxSide / Math.max(width, height), Math.sqrt(maxPoints / (width * height)));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width * ratio));
   canvas.height = Math.max(1, Math.round(height * ratio));
@@ -88,6 +147,7 @@ async function loadPhoto(dataUrl) {
   const cloud = sampleFireworkImage(data, canvas.width, canvas.height);
   cloud.aspect = width / height;
   cloud.source = image;
+  PHOTO_CLOUD_CACHE.set(cacheKey, cloud);
   return cloud;
 }
 
@@ -341,8 +401,8 @@ class PhotoFirework {
     }
     const units = VIEW_HEIGHT / height;
     const compact = width / height < PHOTO_CUTOFF;
-    const sparkHalfWidth = compact ? width / 2 : width / (2 * slots);
-    const sparkHalfHeight = compact && slots > 1 ? height / (2 * slots) : height * 0.43;
+    const sparkHalfWidth = slots === 4 ? width * 0.24 : (compact ? width / 2 : width / (2 * slots));
+    const sparkHalfHeight = slots === 4 ? height * 0.23 : (compact && slots > 1 ? height / (2 * slots) : height * 0.43);
     this.stage.position.set((box.x - width * 0.5) * units, (height * 0.5 - box.y) * units, 0);
     this.uniforms.u_extent.value.set(box.width * units, box.height * units);
     this.uniforms.u_sparkExtent.value.set(
@@ -397,13 +457,11 @@ export class PhotoFireworks {
     return Boolean(this.run?.photos.length);
   }
 
-  start(photos, reducedMotion = false, mobile = false) {
+  start(photos, reducedMotion = false, mobile = false, { escalating = false } = {}) {
     if (this.playing) return false;
-    const groupSizes = mobile ? [] : null;
-    if (groupSizes) {
-      for (let remaining = photos.length; remaining >= 6; remaining -= 6) groupSizes.push(1, 2, 3);
-      groupSizes.push(...MOBILE_GROUP_TAILS[photos.length % 6]);
-    }
+    const useGroups = Boolean(mobile || escalating);
+    const montage = Boolean(escalating && photos.length >= 10);
+    const groupSizes = useGroups ? buildFireworkWaveSizes(photos.length, { montage }) : null;
     const count = groupSizes ? Math.max(0, ...groupSizes) : Math.min(3, Math.ceil(photos.length / 6));
     while (this.slots.length < count) {
       const firework = new PhotoFirework();
@@ -414,6 +472,8 @@ export class PhotoFireworks {
       photos: [...photos],
       slots: this.slots.slice(0, count),
       reducedMotion,
+      mobile: Boolean(mobile),
+      montage,
       index: 0,
       shown: 0,
       pending: [],
@@ -445,7 +505,7 @@ export class PhotoFireworks {
     while (this.run === run && run.pending.length < size && run.index < run.photos.length) {
       let cloud;
       try {
-        cloud = await this.decode(run.photos[run.index++]);
+        cloud = await this.decode(run.photos[run.index++], run.mobile);
       } catch {
         continue;
       }
@@ -471,19 +531,21 @@ export class PhotoFireworks {
       return;
     }
 
-    const mobile = Boolean(run.groupSizes);
-    if (mobile && !run.group && !run.loading && run.pending.length) {
+    const grouped = Boolean(run.groupSizes);
+    const mobile = Boolean(run.mobile);
+    if (grouped && !run.group && !run.loading && run.pending.length) {
       run.group = { photos: run.pending, size: run.pending.length };
       run.pending = [];
     }
     const count = run.group?.size ?? run.slots.length;
-    const pending = mobile ? run.group?.photos : run.pending;
+    const pending = grouped ? run.group?.photos : run.pending;
     run.launchDelay = Math.max(0, run.launchDelay - dt);
     if (pending?.length && run.launchDelay === 0) {
       const firework = run.slots.find((effect) => !effect.shot);
       if (firework) {
         firework.start(pending.shift(), run.reducedMotion);
-        run.launchDelay = count > 1 ? STAGGER_SECONDS : 0;
+        const stagger = count >= 4 ? MONTAGE_STAGGER_SECONDS : (run.montage && count === 3 ? 0.55 : STAGGER_SECONDS);
+        run.launchDelay = count > 1 ? stagger : 0;
         run.shown++;
       }
     }
@@ -498,13 +560,35 @@ export class PhotoFireworks {
       this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
     }
-    if (!run.loading && !run.pending.length && (mobile || count > 1 || !visible)) {
+    if (!run.loading && !run.pending.length && (grouped || count > 1 || !visible)) {
       if (run.index < run.photos.length) this._loadNext(run);
       else if (!visible && !run.group) this.stop(run.shown > 0 ? 'completed' : 'failed');
     }
   }
 
+  /** 开场序曲/情书阶段错峰预解码照片点云，让第三幕 1→2→3 烟花波次切换零卡顿 */
+  prewarm(photos, mobile = false) {
+    if (!Array.isArray(photos) || !photos.length) return;
+    if (this._prewarmTimers?.length) {
+      for (const id of this._prewarmTimers) clearTimeout(id);
+    }
+    this._prewarmTimers = [];
+    photos.forEach((dataUrl, idx) => {
+      if (!dataUrl) return;
+      const timer = setTimeout(() => {
+        if (this._disposed || this.playing) return;
+        Promise.resolve(this.decode(dataUrl, Boolean(mobile))).catch(() => {});
+      }, 600 + idx * 450);
+      this._prewarmTimers.push(timer);
+    });
+  }
+
   dispose() {
+    this._disposed = true;
+    if (this._prewarmTimers?.length) {
+      for (const id of this._prewarmTimers) clearTimeout(id);
+      this._prewarmTimers = [];
+    }
     this.stop();
     for (const firework of this.slots) firework.dispose();
   }

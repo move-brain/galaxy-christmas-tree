@@ -683,7 +683,7 @@ test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/
   assert.ok(created[0].playCalls >= 5);
 });
 
-test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pages MP3, and finally synth', async (t) => {
+test('SoundEngine falls back from local MP3 failure cleanly to Web Audio synth', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
   globalThis.AudioContext = createFakeAudioContextClass(log);
@@ -725,14 +725,11 @@ test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pa
 
   await engine.unlock({ fromGesture: true });
 
-  // Reuses the single unlocked <audio> element across all fallback URLs
+  // Reuses the single unlocked <audio> element and falls back to synth when local MP3 fails
   assert.equal(createdCount, 1);
   assert.deepEqual(triedUrls, [
     './audio/last-christmas-opt.mp3',
-    'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
-    'https://fastly.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
   ]);
-  // After all 3 MP3 sources fail, automatically falls back to Web Audio synth
   assert.ok(engine.musicTimer !== 0);
   assert.equal(engine.isPlaying, true);
 });

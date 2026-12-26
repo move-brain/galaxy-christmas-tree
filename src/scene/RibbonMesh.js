@@ -33,6 +33,7 @@ const RIBBON_FS = /* glsl */ `
 uniform float u_time;
 uniform float u_scatter;
 uniform float u_intro;
+uniform float u_treeFade;
 uniform vec3 u_ribbonColor;
 
 in float v_edge;
@@ -42,7 +43,7 @@ in float v_facing;
 out vec4 fragColor;
 
 void main() {
-  float fadeScatter = 1.0 - smoothstep(0.0, 0.48, u_scatter);
+  float fadeScatter = (1.0 - smoothstep(0.0, 0.48, u_scatter)) * smoothstep(0.0, 1.0, clamp(u_treeFade, 0.0, 1.0));
   if (fadeScatter <= 0.001) discard;
 
   float ribbonFront = smoothstep(0.14, 0.78, u_intro);
@@ -84,6 +85,7 @@ export class RibbonMesh {
       u_time: { value: 0 },
       u_scatter: { value: 0 },
       u_intro: { value: 0 },
+      u_treeFade: { value: 1 },
       u_ribbonColor: { value: new THREE.Vector3(...initialTheme.ribbonColor) },
     };
 

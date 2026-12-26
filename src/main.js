@@ -1,57 +1,110 @@
 import './style.css';
+import { GIFT_CONFIG, daysTogetherCount } from './config/gift.js';
 import { Experience } from './scene/Experience.js';
-import { HandController } from './interaction/HandController.js';
 import { Controls } from './ui/Controls.js';
 import { setupMobileLandscape } from './ui/MobileLandscape.js';
 import { SoundEngine } from './audio/SoundEngine.js';
-import { PhotoStore } from './storage/PhotoStore.js';
-import { readTreeShare, treeShareUrl } from './storage/TreeShare.js';
 
 const canvas = document.getElementById('scene');
 const errorOverlay = document.getElementById('webgl-error');
-const errorTitle = document.getElementById('webgl-error-title');
 const errorText = document.getElementById('webgl-error-text');
-const sharedId = new URL(location.href).searchParams.get('s');
-let sharedTree;
 
 function showFatalError(msg) {
   errorText.textContent = msg;
   errorOverlay.classList.remove('hidden');
-  if (sharedId === null) return;
-
-  const fallback = document.getElementById('share-fallback');
-  fallback.classList.remove('hidden');
-  const makeTree = document.createElement('a');
-  makeTree.href = treeShareUrl();
-  makeTree.className = 'tool-btn';
-  makeTree.textContent = '制作我的圣诞树';
-  errorTitle.textContent = sharedTree?.greeting || '无法打开圣诞树分享';
-  fallback.replaceChildren();
-  if (sharedTree) {
-    const blessing = document.createElement('p');
-    blessing.textContent = [sharedTree.blessing?.to, ...(sharedTree.blessing?.lines || [])].filter(Boolean).join('\n');
-    const grid = document.createElement('div');
-    grid.className = 'photo-grid';
-    for (const photo of sharedTree.photos) {
-      const original = document.createElement('a');
-      original.className = 'photo-thumb-card';
-      original.href = photo.url;
-      const img = document.createElement('img');
-      img.src = photo.url;
-      img.alt = '查看分享照片';
-      img.loading = 'lazy';
-      original.append(img);
-      grid.append(original);
-    }
-    fallback.append(blessing, grid);
-  }
-  fallback.append(makeTree);
 }
 
-async function start() {
+function resolveGiftPhotos(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((entry, index) => {
+      if (typeof entry === 'string') {
+        const url = entry.trim();
+        return url ? { id: `gift-photo-${index + 1}`, dataUrl: url } : null;
+      }
+      const url = String(entry?.url || entry?.dataUrl || '').trim();
+      if (!url) return null;
+      return {
+        ...entry,
+        id: entry.id || `gift-photo-${index + 1}`,
+        dataUrl: url,
+      };
+    })
+    .filter(Boolean);
+}
+
+function setupOpeningCurtain({ gift, sound, onIgnite }) {
+  const curtain = document.getElementById('intro-curtain');
+  const eyebrow = document.getElementById('curtain-eyebrow');
+  const title = document.getElementById('curtain-title');
+  const hint = document.getElementById('curtain-hint');
+  const sinceBadge = document.getElementById('since-badge');
+
+  const days = daysTogetherCount(gift.sinceDate);
+  const dayText = days ? `DAY ${days}` : '';
+  if (eyebrow) {
+    const base = gift.curtain?.eyebrow || `SINCE ${gift.sinceDate || '2024.12.25'} · WINTER SPECIAL`;
+    eyebrow.textContent = dayText ? `${base} · ${dayText}` : base;
+  }
+  if (title && gift.curtain?.title) {
+    title.textContent = gift.curtain.title;
+  }
+  if (hint && gift.curtain?.hint) {
+    hint.textContent = gift.curtain.hint;
+  }
+  if (sinceBadge && gift.sinceDate) {
+    sinceBadge.textContent = dayText ? `SINCE ${gift.sinceDate} · ${dayText}` : `SINCE ${gift.sinceDate}`;
+  }
+
+  if (!curtain) {
+    document.body.classList.remove('curtain-open');
+    onIgnite();
+    return;
+  }
+
+  let ignited = false;
+  const ignite = () => {
+    if (ignited) return;
+    ignited = true;
+    curtain.classList.add('is-ignited');
+    document.body.classList.remove('curtain-open');
+    // 在用户点击手势的同步调用栈里立即解锁音频，确保手机/微信首拍卡点响起
+    sound.markSceneReady();
+    sound.unlock({ fromGesture: true });
+    sound.playSfx('theme');
+    onIgnite();
+    setTimeout(() => {
+      curtain.classList.add('hidden');
+    }, 900);
+  };
+
+  curtain.addEventListener('click', ignite);
+  const onKey = (e) => {
+    if (ignited) {
+      window.removeEventListener('keydown', onKey);
+      return;
+    }
+    if (e.key === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      window.removeEventListener('keydown', onKey);
+      ignite();
+    }
+  };
+  window.addEventListener('keydown', onKey);
+}
+
+function start() {
+  if (GIFT_CONFIG.pageTitle) {
+    document.title = GIFT_CONFIG.pageTitle;
+  }
+  const brandMark = document.getElementById('brand-mark');
+  if (brandMark && GIFT_CONFIG.brandMark) {
+    brandMark.textContent = GIFT_CONFIG.brandMark;
+  }
+
   const sound = new SoundEngine({ deferStart: true });
   const tryUnlockAudio = (e) => {
-    if (e.target?.closest?.('#btn-sound, #btn-music-next')) return;
+    if (e.target?.closest?.('#btn-sound, #btn-music-next, #intro-curtain')) return;
     sound.unlock({ fromGesture: true });
   };
   for (const evt of ['touchend', 'click', 'keydown']) {
@@ -70,92 +123,110 @@ async function start() {
   }
   document.addEventListener('visibilitychange', () => sound.setPageHidden(document.hidden));
 
-  if (sharedId !== null) {
-    errorTitle.textContent = '正在打开圣诞树分享';
-    errorText.textContent = '正在读取照片和祝福…';
-    errorOverlay.classList.remove('hidden');
-    sharedTree = await readTreeShare(sharedId);
-    errorOverlay.classList.add('hidden');
-  }
   let controls = null;
   let landscape;
+  const builtinPhotos = resolveGiftPhotos(GIFT_CONFIG.photos);
+  let mountedPhotoCount = 0;
+  let photoMountTimer = 0;
+
   const syncPlayback = () => landscape?.setPlaying(
-    !experience.introCompleted || Boolean(controls?.openingPlaying) || experience.photoFireworks.playing
+    (experience.introStarted && !experience.introCompleted) ||
+    Boolean(controls?.openingPlaying) ||
+    experience.photoFireworks.playing
   );
 
-  const photoStore = sharedTree ? null : new PhotoStore();
+  const mountPhotoBatch = (batchSize = 2) => {
+    const end = Math.min(builtinPhotos.length, mountedPhotoCount + batchSize);
+    while (mountedPhotoCount < end) {
+      experience.photoWall.addPhoto(builtinPhotos[mountedPhotoCount++]);
+    }
+    if (mountedPhotoCount < builtinPhotos.length) {
+      photoMountTimer = setTimeout(() => mountPhotoBatch(2), 110);
+    } else {
+      photoMountTimer = 0;
+    }
+  };
+
+  const ensurePhotosLoaded = () => {
+    if (photoMountTimer) {
+      clearTimeout(photoMountTimer);
+      photoMountTimer = 0;
+    }
+    while (mountedPhotoCount < builtinPhotos.length) {
+      experience.photoWall.addPhoto(builtinPhotos[mountedPhotoCount++]);
+    }
+  };
 
   const experience = new Experience(canvas, {
-    onStatus: (info) => controls?.updateStatus(info),
+    themeId: GIFT_CONFIG.defaultTheme,
+    waitForIntroStart: true,
     onError: (msg) => showFatalError(msg),
     onSpark: () => sound.playSpark((experience._ndc?.x || 0) * 0.65),
     onFireworkSound: (type, detail) => sound.playFireworkEvent(type, detail),
+    onDisneyArcApex: () => sound.playSfx('explode'),
+    onMeteorShower: () => {
+      sound.playSfx('explode');
+      controls?.markStarEasterDiscovered();
+      controls?.showToast(GIFT_CONFIG.easterEggToast, 4200);
+    },
     onFirstFrame: () => {
-      sound.markSceneReady();
-      setTimeout(() => {
-        if (sound.isPendingUnlock) controls?.showAutoplayHint();
-      }, 450);
+      // 首帧星空就绪后分批错峰挂载 20 张回忆纹理（每 110ms 挂 2 张），开场满帧零掉帧
+      mountPhotoBatch(2);
     },
     onIntroStart: () => {
       document.body.classList.add('intro-pending');
+      controls?.stopAmbientFireworks?.({ disable: true });
       controls?.cancelIntroPoetry();
+      controls?.showOpeningPrelude?.();
       syncPlayback();
     },
-    onIntroReveal: () => document.body.classList.remove('intro-pending'),
+    onIntroGenesis: () => {
+      controls?.dissolveOpeningPrelude?.();
+      sound.playSfx('theme');
+    },
+    onIntroSalute: () => {
+      controls?.playWelcomeSalute?.();
+    },
+    onIntroReveal: () => {
+      document.body.classList.remove('intro-pending');
+      controls?.hideOpeningPrelude?.();
+      ensurePhotosLoaded();
+      experience.prewarmPhotoFireworks();
+    },
     onIntroComplete: () => {
-      controls?.playIntroPoetry();
+      controls?.playIntroPoetry({ leadInMs: GIFT_CONFIG.choreography?.treeBreathMs ?? 1800 });
       syncPlayback();
-      handController.schedulePreload();
     },
     onFocusChange: (photoId) => {
       controls?.syncModeUI();
-      if (photoId) sound.playSfx('flip');
+      controls?.syncPhotoLightbox?.(photoId);
+      if (photoId) {
+        sound.playSfx('flip');
+      }
     },
-    onReticleUpdate: (st) => controls?.updateReticle(st),
-    onCanvasTap: () => landscape?.toggleControls(),
-    onPhotoFireworksChange: (playing, failed) => {
-      controls?.syncPhotoFireworksUI(playing, failed);
+    onPhotoFlip: () => sound.playSfx('flip'),
+    onCanvasTap: (clientX, clientY) => {
+      if (controls?.tryLaunchInteractiveFirework(clientX, clientY)) {
+        if (document.body.classList.contains('playback-controls-hidden')) {
+          landscape?.toggleControls();
+        }
+        return true;
+      }
+      landscape?.toggleControls();
+      return false;
+    },
+    onPhotoFireworksChange: (playing, failed, completion) => {
+      controls?.syncPhotoFireworksUI(playing, failed, completion);
       syncPlayback();
     },
     playFireworksWithoutPhotos: (complete) => controls.playFireworksWithoutPhotos(complete),
   });
 
-  const handController = new HandController({
-    video: document.getElementById('webcam-video'),
-    previewCanvas: document.getElementById('webcam-canvas'),
-    onStateChange: (st) => controls?.handleCamState(st),
-    onGestureLabel: (text, active) => controls?.handleGestureLabel(text, active),
-    onFireworksGesture: () => controls?.startFireworks(),
-    onModeCommand: (mode) => {
-      if (experience.photoFireworks.playing) return;
-      if (mode === 'SCATTER' && experience.mode === 'FOCUS') return;
-      if (experience.mode !== mode) {
-        experience.setMode(mode);
-        controls?.syncModeUI();
-        sound.playSfx(mode === 'SCATTER' ? 'explode' : 'gather');
-      }
-    },
-    hasPhotos: () =>
-      experience.photoWall.hasVisiblePhotos() &&
-      (experience.mode === 'SCATTER' || experience.mode === 'FOCUS'),
-    onPinchGrab: (ndcX, ndcY) => {
-      experience.grabNearestPhoto(ndcX, ndcY, true);
-    },
-    onPinchRelease: () => experience.releasePinchedPhoto(),
-    onPinchSpark: (ndcX, ndcY) => {
-      experience.triggerSparkAtNDC(ndcX, ndcY);
-    },
-    onFrame: (handState, dt) => {
-      experience.applyHandInput(handState, dt);
-    },
-  });
-
   controls = new Controls({
     experience,
-    handController,
-    photoStore,
-    sharedTree,
+    gift: GIFT_CONFIG,
     sound,
+    ensurePhotosLoaded,
     onOpeningPlaybackChange: syncPlayback,
   });
 
@@ -165,15 +236,25 @@ async function start() {
     experience.mobile,
     () => controls.setToolbarHidden(true)
   );
-  syncPlayback();
-  controls.updateStatus({
-    count: experience.treeParticles.particleCount,
-    mode: experience.mode,
-    theme: experience.targetTheme.name,
+
+  setupOpeningCurtain({
+    gift: GIFT_CONFIG,
+    sound,
+    onIgnite: () => {
+      experience.beginIntro({ withDisneyArc: true });
+      syncPlayback();
+      setTimeout(() => {
+        if (sound.isPendingUnlock) controls?.showAutoplayHint();
+      }, 650);
+    },
   });
+
+  syncPlayback();
 }
 
-start().catch((err) => {
+try {
+  start();
+} catch (err) {
   console.error(err);
   showFatalError(err?.message || '初始化 WebGL 渲染环境失败，请检查浏览器硬件加速设置。');
-});
+}

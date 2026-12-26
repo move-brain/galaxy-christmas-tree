@@ -722,7 +722,7 @@ export class SoundEngine {
   }
 
   // 真实录制烟花音效：升空呼啸（lift）
-  playFireworkLaunch({ pan = 0, big = false } = {}) {
+  playFireworkLaunch({ pan = 0, big = false, ambient = false } = {}) {
     if (!this.enabled || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return false;
     if (!this._samplesPromise) this.preloadFireworkSamples();
     const nowMs = globalThis.performance?.now?.() ?? Date.now();
@@ -731,42 +731,43 @@ export class SoundEngine {
 
     const played = this._playSample('lift', {
       pan,
-      volume: big ? 0.56 : 0.42,
+      volume: ambient ? 0.14 : big ? 0.56 : 0.42,
       rateMin: 0.90,
       rateMax: 1.12,
     });
-    if (played) this._duckMusic(2.2);
+    if (played && !ambient) this._duckMusic(2.2);
     return played;
   }
 
   // 真实录制烟花音效：空中炸响（burst）+ 延迟散落噼啪（crackle）
-  playFireworkBurst({ pan = 0, big = false } = {}) {
+  playFireworkBurst({ pan = 0, big = false, ambient = false } = {}) {
     if (!this.enabled || this.suspendedByPage || !this.ctx || this.ctx.state !== 'running') return false;
     if (!this._samplesPromise) this.preloadFireworkSamples();
-    const primary = big ? 'burst' : 'burstSmall';
-    const fallback = big ? 'burstSmall' : 'burst';
+    const primary = ambient ? 'burstSmall' : big ? 'burst' : 'burstSmall';
+    const fallback = primary === 'burst' ? 'burstSmall' : 'burst';
+    const burstVolume = ambient ? 0.22 : big ? 0.95 : 0.72;
     const played =
       this._playSample(primary, {
         pan,
-        volume: big ? 0.95 : 0.72,
+        volume: burstVolume,
         rateMin: 0.88,
         rateMax: 1.10,
       }) ||
       this._playSample(fallback, {
         pan,
-        volume: big ? 0.95 : 0.72,
+        volume: burstVolume,
         rateMin: 0.88,
         rateMax: 1.10,
       });
 
     if (played) {
-      this._duckMusic(2.6);
-      if (big || Math.random() < 0.65) {
-        const crackleGroup = big ? 'crackle' : 'crackleSmall';
-        const crackleFallback = big ? 'crackleSmall' : 'crackle';
+      if (!ambient) this._duckMusic(2.6);
+      if (big || ambient || Math.random() < 0.65) {
+        const crackleGroup = big && !ambient ? 'crackle' : 'crackleSmall';
+        const crackleFallback = crackleGroup === 'crackle' ? 'crackleSmall' : 'crackle';
         const crackleOpts = {
           pan: clamp(pan + (Math.random() - 0.5) * 0.35, -0.85, 0.85),
-          volume: big ? 0.52 : 0.34,
+          volume: ambient ? 0.12 : big ? 0.52 : 0.34,
           rateMin: 0.92,
           rateMax: 1.08,
           delay: 0.14 + Math.random() * 0.12,
@@ -776,6 +777,10 @@ export class SoundEngine {
       return true;
     }
 
+    if (ambient) {
+      this.playSpark();
+      return false;
+    }
     this.playSfx('firework');
     return false;
   }

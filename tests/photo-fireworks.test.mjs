@@ -167,6 +167,39 @@ test('mobile shows alternate single, double and triple groups without repeating 
   }
 });
 
+test('desktop escalating mode plays 6 photos in 1 -> 2 -> 3 waves while keeping desktop decode quality', async (t) => {
+  const photos = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+  const mobileFlags = [];
+  const show = new PhotoFireworks(() => {}, async (id, isMobile) => {
+    mobileFlags.push(isMobile);
+    const frame = sampleFireworkImage(new Uint8ClampedArray([180, 120, 90, 255]), 1, 1);
+    frame.source = { id };
+    return frame;
+  });
+  t.after(() => show.dispose());
+  show.start(photos, false, false, { escalating: true });
+
+  const groups = [];
+  let current = new Map();
+  for (let frame = 0; show.playing && frame < 140; frame++) {
+    await new Promise(resolve => setImmediate(resolve));
+    show.update(0.25, true, 1280, 720);
+    const stages = show.scene.children.filter(stage => stage.visible);
+    if (!stages.length && current.size) {
+      groups.push([...current]);
+      current = new Map();
+    }
+    for (const stage of stages) {
+      const { id } = stage.children[1].material.uniforms.u_image.value.image;
+      if (!current.has(id)) current.set(id, frame);
+    }
+  }
+
+  assert.equal(show.playing, false);
+  assert.deepEqual(groups.map(group => group.map(([id]) => id)), [['p1'], ['p2', 'p3'], ['p4', 'p5', 'p6']]);
+  assert.ok(mobileFlags.length === 6 && mobileFlags.every((flag) => flag === false));
+});
+
 test('an empty photo show waits for the countdown, starts its finale once and can stop', () => {
   const events = [];
   const completions = [];
@@ -333,7 +366,7 @@ test('the render path hides the tree during photo fireworks and restores it for 
     compositeMat: { uniforms: { u_scene: {}, u_bloom: {} } },
     quadMesh: {},
     ribbonMesh: { mesh: { visible: true } },
-    treeParticles: new TreeParticles(THEMES.pinkGold),
+    treeParticles: new TreeParticles(THEMES.linabellRose),
     photoWall: { shouldRender: () => true },
     photoFireworks: { hasPhotos: true, scene: { visible: true } },
     fireworkCountdown: true,
@@ -374,4 +407,75 @@ test('clearing the opening blessing leaves the photo countdown scheduled', () =>
   experience.fireworkCountdown = false;
   controls.cancelIntroPoetry();
   assert.equal(cancelled, 1);
+});
+
+test('4-slot 2x2 collective montage fits inside desktop and mobile viewports with zero overlap', () => {
+  for (const [width, height, mobile] of [
+    [1280, 720, false],
+    [390, 844, false],
+    [390, 844, true],
+    [844, 390, true],
+  ]) {
+    for (const aspect of [0.45, 0.75, 1, 1.5, 3]) {
+      const boxes = [];
+      for (let slot = 0; slot < 4; slot++) {
+        const { x, y, width: w, height: h } = fireworkPhotoLayout(width, height, aspect, slot, 4, mobile);
+        assert.ok(w > 0 && h > 0);
+        assert.ok(Math.abs(w / h - aspect) < 1e-6);
+        const box = { left: x - w * 0.54, right: x + w * 0.54, top: y - h * 0.54, bottom: y + h * 0.54 };
+        assert.ok(box.left >= 0 && box.right <= width && box.top >= 0 && box.bottom <= height);
+        for (const other of boxes) {
+          assert.ok(
+            box.left >= other.right || box.right <= other.left ||
+            box.top >= other.bottom || box.bottom <= other.top
+          );
+        }
+        boxes.push(box);
+      }
+    }
+  }
+});
+
+test('20-photo collective montage plays [1, 3, 4, 4, 4, 4] waves and Experience caps prewarm to first 6 photos', async (t) => {
+  const photos = Array.from({ length: 20 }, (_, i) => `p${i + 1}`);
+  for (const isMobile of [false, true]) {
+    const show = new PhotoFireworks(() => {}, async (id) => {
+      const frame = sampleFireworkImage(new Uint8ClampedArray([180, 120, 90, 255]), 1, 1);
+      frame.source = { id };
+      return frame;
+    });
+    t.after(() => show.dispose());
+    show.start(photos, false, isMobile, { escalating: true });
+
+    const groups = [];
+    let current = new Map();
+    for (let frame = 0; show.playing && frame < 240; frame++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      show.update(0.25, true, isMobile ? 390 : 1280, isMobile ? 844 : 720);
+      const stages = show.scene.children.filter((stage) => stage.visible);
+      if (!stages.length && current.size) {
+        groups.push([...current.keys()]);
+        current = new Map();
+      }
+      for (const stage of stages) {
+        const { id } = stage.children[1].material.uniforms.u_image.value.image;
+        if (!current.has(id)) current.set(id, frame);
+      }
+    }
+
+    assert.equal(show.playing, false);
+    assert.deepEqual(groups.map((g) => g.length), [1, 3, 4, 4, 4, 4]);
+    assert.deepEqual(groups.flat(), photos);
+  }
+
+  let prewarmed = null;
+  const experience = Object.assign(Object.create(Experience.prototype), {
+    mobile: true,
+    photoWall: { items: photos.map((dataUrl) => ({ dataUrl })) },
+    photoFireworks: { prewarm(list, mobile) { prewarmed = { list, mobile }; } },
+  });
+  experience.prewarmPhotoFireworks();
+  assert.equal(prewarmed.list.length, 6);
+  assert.deepEqual(prewarmed.list, photos.slice(0, 6));
+  assert.equal(prewarmed.mobile, true);
 });

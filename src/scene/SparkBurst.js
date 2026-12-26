@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const POOL_SIZE = 600;
+const POOL_SIZE = 720;
 
 const BURST_VS = /* glsl */ `
 uniform float u_pixelScale;
@@ -24,7 +24,7 @@ void main() {
   vec4 clip = projectionMatrix * mvPos;
   gl_Position = clip;
   float sz = aSize * u_pixelScale / max(clip.w, 0.1);
-  gl_PointSize = clamp(sz * (0.4 + 0.8 * sin(aLife * 3.14159)), 0.0, 42.0);
+  gl_PointSize = clamp(sz * (0.4 + 0.8 * sin(aLife * 3.14159)), 0.0, 44.0);
 }
 `;
 
@@ -40,9 +40,12 @@ void main() {
   float rr = dot(p, p);
   if (rr > 1.0) discard;
 
-  float rays = exp(-abs(p.x) * 20.0) * exp(-abs(p.y) * 2.5)
-             + exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 2.5);
-  float glow = 1.05 * exp(-rr * 18.0) + 0.24 * rays;
+  vec2 q = vec2(p.x + p.y, p.y - p.x) * 0.70710678;
+  float rays = exp(-abs(p.x) * 20.0) * exp(-abs(p.y) * 2.4)
+             + exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 2.4);
+  float diag = (exp(-abs(q.x) * 26.0) * exp(-abs(q.y) * 3.6)
+             + exp(-abs(q.y) * 26.0) * exp(-abs(q.x) * 3.6)) * 0.45;
+  float glow = 1.08 * exp(-rr * 18.0) + 0.25 * (rays + diag);
   float fade = pow(v_life, 0.75);
 
   fragColor = vec4(v_color * glow * fade, 1.0);
@@ -83,10 +86,14 @@ export class SparkBurst {
 
     this.points = new THREE.Points(this.geometry, this.material);
     this.points.frustumCulled = false;
+    this.points.visible = false;
+    this.hasActive = false;
   }
 
   trigger(worldPos, sparkColors) {
-    const count = 90;
+    this.hasActive = true;
+    this.points.visible = true;
+    const count = 96;
     for (let i = 0; i < count; i++) {
       const idx = this.cursor;
       this.cursor = (this.cursor + 1) % POOL_SIZE;
@@ -120,19 +127,56 @@ export class SparkBurst {
     this.geometry.attributes.aLife.needsUpdate = true;
   }
 
+  /** 拖拽/滑动时在指尖洒落轻盈飘浮的 3D 仙女尘尾迹 */
+  emitTrail(worldPos, sparkColors, count = 4) {
+    this.hasActive = true;
+    this.points.visible = true;
+    for (let i = 0; i < count; i++) {
+      const idx = this.cursor;
+      this.cursor = (this.cursor + 1) % POOL_SIZE;
+
+      const i3 = idx * 3;
+      this.positions[i3] = worldPos.x + (Math.random() - 0.5) * 0.34;
+      this.positions[i3 + 1] = worldPos.y + (Math.random() - 0.5) * 0.34;
+      this.positions[i3 + 2] = worldPos.z + (Math.random() - 0.5) * 0.34;
+
+      const a = Math.random() * Math.PI * 2;
+      const spread = 0.25 + Math.random() * 0.65;
+      this.velocities[i3] = Math.cos(a) * spread;
+      this.velocities[i3 + 1] = 0.22 + Math.random() * 0.52;
+      this.velocities[i3 + 2] = Math.sin(a) * spread;
+
+      const c = sparkColors[(idx + i) % sparkColors.length];
+      this.colors[i3] = c[0] * 0.88;
+      this.colors[i3 + 1] = c[1] * 0.88;
+      this.colors[i3 + 2] = c[2] * 0.88;
+
+      this.sizes[idx] = 0.11 + Math.random() * 0.15;
+      this.ages[idx] = 0;
+      this.maxAges[idx] = 0.62 + Math.random() * 0.52;
+      this.lives[idx] = 1.0;
+    }
+
+    this.geometry.attributes.position.needsUpdate = true;
+    this.geometry.attributes.aColor.needsUpdate = true;
+    this.geometry.attributes.aSize.needsUpdate = true;
+    this.geometry.attributes.aLife.needsUpdate = true;
+  }
+
   update(dt, pixelScale) {
+    if (!this.hasActive) return;
     this.uniforms.u_pixelScale.value = pixelScale;
-    let dirty = false;
+    let alive = false;
 
     for (let i = 0; i < POOL_SIZE; i++) {
       if (this.lives[i] <= 0) continue;
-      dirty = true;
       this.ages[i] += dt;
       const progress = this.ages[i] / this.maxAges[i];
       if (progress >= 1) {
         this.lives[i] = 0;
         continue;
       }
+      alive = true;
       this.lives[i] = 1.0 - progress;
 
       const i3 = i * 3;
@@ -146,9 +190,11 @@ export class SparkBurst {
       this.positions[i3 + 2] += this.velocities[i3 + 2] * dt;
     }
 
-    if (dirty) {
-      this.geometry.attributes.position.needsUpdate = true;
-      this.geometry.attributes.aLife.needsUpdate = true;
+    this.geometry.attributes.position.needsUpdate = true;
+    this.geometry.attributes.aLife.needsUpdate = true;
+    if (!alive) {
+      this.hasActive = false;
+      this.points.visible = false;
     }
   }
 
